@@ -9,12 +9,12 @@ use super::*;
 /// 不变量: 写指针永远 <= 读指针(只删不增, 追加字节来自 OBJ_BUF), 原位覆盖安全。
 pub(crate) unsafe fn serialize(skip_off: usize, skip_len: usize, append: u8) -> usize {
     let old = REG_N;
-    let src = REG_BUF.as_ptr();
+    let src = (*storage()).reg_buf.as_ptr();
     let mut w = 0usize;
     macro_rules! putb {
         ($b:expr) => {{
             if w + 1 >= REG_CAP { return 0; }
-            REG_BUF[w] = $b; w += 1;
+            (*storage()).reg_buf[w] = $b; w += 1;
         }};
     }
     macro_rules! copy {
@@ -22,7 +22,7 @@ pub(crate) unsafe fn serialize(skip_off: usize, skip_len: usize, append: u8) -> 
             let n = $n;
             if w + n >= REG_CAP { return 0; }
             let mut i = 0usize;
-            while i < n { REG_BUF[w] = read_volatile(src.add($from + i)); w += 1; i += 1; }
+            while i < n { (*storage()).reg_buf[w] = read_volatile(src.add($from + i)); w += 1; i += 1; }
         }};
     }
     macro_rules! lit {
@@ -30,7 +30,7 @@ pub(crate) unsafe fn serialize(skip_off: usize, skip_len: usize, append: u8) -> 
             let s: &[u8] = $s;
             if w + s.len() >= REG_CAP { return 0; }
             let mut i = 0usize;
-            while i < s.len() { REG_BUF[w] = s[i]; w += 1; i += 1; }
+            while i < s.len() { (*storage()).reg_buf[w] = s[i]; w += 1; i += 1; }
         }};
     }
     putb!(b'{');
@@ -53,8 +53,8 @@ pub(crate) unsafe fn serialize(skip_off: usize, skip_len: usize, append: u8) -> 
                 let mut freed = 0usize;
                 let mut i = 0usize;
                 while i < APP_N {
-                    let o = E_OFF[i] as usize;
-                    let l = E_LEN[i] as usize;
+                    let o = (*storage()).e_off[i] as usize;
+                    let l = (*storage()).e_len[i] as usize;
                     if !(o == skip_off && l == skip_len) {
                         if !ifirst { putb!(b','); }
                         ifirst = false;
@@ -92,19 +92,19 @@ pub(crate) unsafe fn serialize(skip_off: usize, skip_len: usize, append: u8) -> 
         putb!(b'}');
     }
     // 原位写回: 短于原文的部分用空格补齐(尾部空白是合法 JSON)
-    while w < old { REG_BUF[w] = b' '; w += 1; }
+    while w < old { (*storage()).reg_buf[w] = b' '; w += 1; }
     w
 }
 
 /// 把 OBJ_BUF 里的对象写进 REG_BUF[w..], 摘除 hideFlag; need_flag=true 时补 "hideFlag":true。
 pub(crate) unsafe fn write_obj(w: &mut usize, need_flag: bool) -> bool {
-    let base = OBJ_BUF.as_ptr();
+    let base = (*storage()).obj_buf.as_ptr();
     let len = OBJ_N;
     if len == 0 || s_peek(base, len, 0) != b'{' { return false; }
     macro_rules! putb {
         ($b:expr) => {{
             if *w + 1 >= REG_CAP { return false; }
-            REG_BUF[*w] = $b; *w += 1;
+            (*storage()).reg_buf[*w] = $b; *w += 1;
         }};
     }
     macro_rules! copyo {
@@ -112,7 +112,7 @@ pub(crate) unsafe fn write_obj(w: &mut usize, need_flag: bool) -> bool {
             let n = $n;
             if *w + n >= REG_CAP { return false; }
             let mut i = 0usize;
-            while i < n { REG_BUF[*w] = read_volatile(base.add($from + i)); *w += 1; i += 1; }
+            while i < n { (*storage()).reg_buf[*w] = read_volatile(base.add($from + i)); *w += 1; i += 1; }
         }};
     }
     putb!(b'{');
@@ -159,7 +159,7 @@ pub(crate) unsafe fn write_file(path: *const u8, n: usize) -> bool {
     let mut off = 0usize;
     let mut ok = true;
     while off < n {
-        let got = fw_api::write(fd, REG_BUF.as_ptr().add(off), (n - off) as u32);
+        let got = fw_api::write(fd, (*storage()).reg_buf.as_ptr().add(off), (n - off) as u32);
         if got <= 0 { ok = false; break; }
         off += got as usize;
     }
@@ -178,14 +178,14 @@ pub(crate) unsafe fn capture(pkg: *const u8, src: u8) -> bool {
     if parse_registry(src) != 0 { return false; }
     let mut i = 0usize;
     while i < APP_N {
-        if E_SRC[i] == src {
-            let pp = core::ptr::addr_of!(E_PKG) as *const u8;
+        if (*storage()).e_src[i] == src {
+            let pp = core::ptr::addr_of!((*storage()).e_pkg) as *const u8;
             if cstr_eq(pp.add(i * 44), pkg) {
-                let o = E_OFF[i] as usize;
-                let l = E_LEN[i] as usize;
+                let o = (*storage()).e_off[i] as usize;
+                let l = (*storage()).e_len[i] as usize;
                 if l == 0 || l > OBJ_CAP { return false; }
                 let mut k = 0usize;
-                while k < l { OBJ_BUF[k] = read_volatile(REG_BUF.as_ptr().add(o + k)); k += 1; }
+                while k < l { (*storage()).obj_buf[k] = read_volatile((*storage()).reg_buf.as_ptr().add(o + k)); k += 1; }
                 OBJ_N = l;
                 SKIP_OFF = o;
                 SKIP_LEN = l;
@@ -210,7 +210,7 @@ pub(crate) unsafe fn cstr_eq(a: *const u8, b: *const u8) -> bool {
 
 /// 当前已 parse 的文件里是否已有该包名(必须在 parse_registry 之后调用)。
 pub(crate) unsafe fn file_has_pkg(pkg: *const u8) -> bool {
-    let base = core::ptr::addr_of!(E_PKG) as *const u8;
+    let base = core::ptr::addr_of!((*storage()).e_pkg) as *const u8;
     let mut i = 0usize;
     while i < APP_N {
         if cstr_eq(base.add(i * 44), pkg) { return true; }

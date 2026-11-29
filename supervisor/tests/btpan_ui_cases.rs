@@ -10,13 +10,10 @@ fn reset_ui() {
     unsafe {
         WORKER_STARTED.store(false, std::sync::atomic::Ordering::Release);
         WORKER_ERROR.store(0, std::sync::atomic::Ordering::Release);
-        PAN_CACHE = RowCache::EMPTY;
-        WEB_CACHE = RowCache::EMPTY;
-        INFO_CACHE = RowCache::EMPTY;
+        HOST_UI = core::mem::zeroed();
         INFO_DIAG_LABEL = 0;
         INFO_DIAG_CONTENT = 0;
         INFO_DIAG_ANCHOR = 0;
-        INFO_DIAG_TEXT = [0; 1024];
         UPDATING = false;
         SHOWN = [None; DEV_SLOTS];
         DEV_BUILT = 0;

@@ -3,6 +3,7 @@
 #include "network_service.h"
 #include "nap_sdp.h"
 #include "bt_addresses.h"
+#include "pan_buffers.h"
 #include <string.h>
 #define FN(n,t) ((t)(uintptr_t)(n))
 static unsigned lock(void){unsigned p;__asm__ volatile("mrs %0, primask\ncpsid i":"=r"(p)::"memory");return p;}
@@ -15,7 +16,13 @@ struct work {unsigned op;uint16_t cid;unsigned length;uint8_t address[6],data[32
 static struct nap_sdp parser;
 static uint16_t cid,mtu;
 static unsigned busy,connecting,closing,ticks,opened,packet_length;
-static uint8_t packet[1691];
+#ifdef CHAOS_PAN_PLUGIN
+#define packet (chaos_pan_buffers()->sdp_packet)
+#define incoming (chaos_pan_buffers()->sdp_incoming)
+#else
+static uint8_t packet[CHAOS_PAN_SDP_BYTES];
+static uint8_t incoming[CHAOS_PAN_SDP_BYTES];
+#endif
 static int result=-11,completed,transport_error;
 static int event(uint32_t,void *);
 static void fail(int error){unsigned p=lock();if(!completed){result=error;completed=1;}unlock(p);}
@@ -66,7 +73,7 @@ int network_sdp_start(const uint8_t address[6])
 }
 void network_sdp_poll(void)
 {
-    static uint8_t incoming[1691];unsigned p=lock();if(!busy){unlock(p);return;}
+    unsigned p=lock();if(!busy){unlock(p);return;}
     unsigned open=opened;opened=0;unsigned n=packet_length;if(n){memcpy(incoming,packet,n);packet_length=0;}
     int error=transport_error;transport_error=0;unsigned done=completed;uint16_t c=cid,m=mtu;unsigned pending=connecting;unsigned close=closing;ticks++;unlock(p);
     if(!done){
@@ -88,4 +95,7 @@ void network_sdp_poll(void)
 int network_sdp_result(void)
 {unsigned p=lock();int r=busy && !(completed && ticks>48)?-11:result;unlock(p);return r;}
 void network_sdp_cancel(void){fail(-125);}
+#ifdef CHAOS_PAN_PLUGIN
+int chaos_pan_sdp_busy(void){unsigned p=lock();int active=busy;unlock(p);return active;}
+#endif
 

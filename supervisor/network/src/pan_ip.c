@@ -252,8 +252,13 @@ int pan_tcp_peer(int id,uint8_t address[4],uint16_t *port)
 {struct connection *c=find(id);if(!c || !c->pcb || !address || !port)return -9;memcpy(address,&ip_2_ip4(&c->pcb->remote_ip)->addr,4);*port=c->pcb->remote_port;return 0;}
 static err_t output(struct netif *netif,struct pbuf *packet)
 {
-    (void)netif;static uint8_t flat[1514];
-    if(packet->tot_len>sizeof(flat))return ERR_BUF;
+    (void)netif;
+#ifdef CHAOS_PAN_PLUGIN
+    uint8_t *flat = chaos_pan_buffers()->flat;
+#else
+    static uint8_t flat[PAN_ETH_FRAME_MAX];
+#endif
+    if(packet->tot_len>PAN_ETH_FRAME_MAX)return ERR_BUF;
     pbuf_copy_partial(packet,flat,packet->tot_len,0);
     return pan_eth_tx(flat,packet->tot_len)==0?ERR_OK:ERR_MEM;
 }

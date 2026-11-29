@@ -1,5 +1,6 @@
 //! 页17：ChaosConnect 内存操作日志，分页、折行与滚动显示。
 
+use crate::connect_log::{self, Workspace, LINE_COUNT, TEXT_BYTES as LOG_TEXT_CAP, VIEW_BYTES as LOG_VIEW_CAP};
 use crate::page::*;
 use crate::page::Page;
 
@@ -15,8 +16,6 @@ pub(crate) struct LogPage;
 pub(super) static PAGE: LogPage = LogPage;
 
 // 每页12条完整记录，分页读取内存环；手动折行和动态高度避免长路径被裁切。
-const LOG_VIEW_CAP: usize = 16 * 1024;
-const LOG_TEXT_CAP: usize = 16 * 1024;
 const LOG_TEXT_W: u32 = 320;
 const LOG_LINE_H: i32 = 36;
 // 字宽估算是保守值，正常不会多折行；留几行余量，个别字形略宽也不会裁掉末行。
@@ -27,9 +26,6 @@ const LOG_VIEWPORT_H: u32 = 226;
 static mut LOG_SKIP: usize = 0;
 static mut LOG_TOTAL: usize = 0;
 
-static mut LOG_VIEW: [u8; LOG_VIEW_CAP] = [0; LOG_VIEW_CAP];
-static mut LOG_TEXT: [u8; LOG_TEXT_CAP] = [0; LOG_TEXT_CAP];
-static mut LOG_LINE_OFF: [u32; 1024] = [0; 1024];
 static mut LOG_TEXT_H: i32 = 0;
 static mut LOG_MSG: [u8; 48] = [0; 48];
 static LOG_CLEAR: crate::page::kit::confirm::Arm = crate::page::kit::confirm::Arm::new();
@@ -149,29 +145,29 @@ impl LogText {
     }
 }
 
-unsafe fn log_page_load() {
-    let buf = core::ptr::addr_of_mut!(LOG_VIEW) as *mut u8;
-    let (n, total) = crate::connect_log::page(buf, LOG_VIEW_CAP - 1, LOG_SKIP, LOG_MAX_ENTRIES);
+unsafe fn log_page_load(workspace: *mut Workspace) {
+    let buf = core::ptr::addr_of_mut!((*workspace).view).cast::<u8>();
+    let (n, total) = connect_log::page(workspace, LOG_SKIP, LOG_MAX_ENTRIES);
     LOG_TOTAL = total;
     if LOG_SKIP >= total && LOG_SKIP != 0 {
         LOG_SKIP = total.saturating_sub(1) / LOG_MAX_ENTRIES * LOG_MAX_ENTRIES;
-        log_page_load(); return;
+        log_page_load(workspace); return;
     }
     if n + 1 < LOG_VIEW_CAP { write_volatile(buf.add(n), 0); }
 
     // LOG_LINE_OFF 是环形缓冲：只保留最近 1024 行的行首。旧写法到 1024 行就停，
     // 日志行数一多就停在最旧的那段上，“最新在上”反而看不到最新日志。
-    let offs = core::ptr::addr_of_mut!(LOG_LINE_OFF) as *mut u32;
+    let offs = core::ptr::addr_of_mut!((*workspace).offsets).cast::<u32>();
     let mut count = 0usize;
     let mut i = 0usize;
     while i < n {
-        write_volatile(offs.add(count % 1024), i as u32);
+        write_volatile(offs.add(count % LINE_COUNT), i as u32);
         count += 1;
         while i < n && read_volatile(buf.add(i)) != b'\n' { i += 1; }
         if i < n { i += 1; }
     }
 
-    let out = core::ptr::addr_of_mut!(LOG_TEXT) as *mut u8;
+    let out = core::ptr::addr_of_mut!((*workspace).text).cast::<u8>();
     let mut t = LogText::new(out);
 
     // 清空结果只显示一次：读走就清零，避免下次进页面还挂着旧提示。
@@ -197,8 +193,8 @@ unsafe fn log_page_load() {
         let mut shown = 0usize;
         while shown < count && shown < LOG_MAX_ENTRIES {
             let li = count - 1 - shown;
-            let s = read_volatile(offs.add(li % 1024)) as usize;
-            let e = if li + 1 < count { read_volatile(offs.add((li + 1) % 1024)) as usize } else { n };
+            let s = read_volatile(offs.add(li % LINE_COUNT)) as usize;
+            let e = if li + 1 < count { read_volatile(offs.add((li + 1) % LINE_COUNT)) as usize } else { n };
             // 范围里带着行尾的 \n；这里先剥掉，换行统一由下面的 newline() 记一次。
             // 否则字面 \n 和 newline() 会叠成空行，且 rows 少算一行/条，标签高度不够。
             let mut ee = e;
@@ -223,11 +219,17 @@ unsafe fn log_page_load() {
 
 impl Page for LogPage {
     fn fill_title(&self, buf: *mut u8) {
-        unsafe { put_str(buf, "ChaosConnect日志\0".as_bytes()); }
+        unsafe { put_str(buf, "连接日志\0".as_bytes()); }
     }
     fn render(&self, ctx: &PageCtx) -> PageResult {
         unsafe {
-            log_page_load();
+            let Some(workspace) = connect_log::workspace() else {
+                crate::page::kit::section::note_label(ctx.content, ctx.title,
+                    "请在同步器「官方插件」中安装或启用连接日志。\0".as_bytes());
+                return Ok(());
+            };
+            let workspace = workspace.as_ptr();
+            log_page_load(workspace);
             // 顶部固定刷新/清空与更早/更新两排按钮，返回靠标题栏返回键;
             // 文字放进统一滚动视口(kit/scroll.rs), 视口底避开底部 32px 手势区。
             let t0 = build_tile_below(ctx, ctx.title, 0, "刷新\0".as_bytes(), TILE_W, 44);
@@ -251,7 +253,7 @@ impl Page for LogPage {
                     if lab != 0 {
                         fw_api::style_apply(lab, crate::FW_STYLE_MISANS_REG_24, 255, 0);
                         fw_api::obj_set_size_wh(lab, LOG_TEXT_W, LOG_TEXT_H as u32);
-                        fw_api::label_set_text(lab, core::ptr::addr_of!(LOG_TEXT) as *const u8);
+                        fw_api::label_set_text(lab, core::ptr::addr_of!((*workspace).text).cast::<u8>());
                         fw_api::obj_align(lab, fw_api::align::TOP_LEFT, 4, 0);
                         fw_api::obj_clear_scrollable(lab);
                     }
@@ -262,6 +264,7 @@ impl Page for LogPage {
     }
     fn on_click(&self, idx: usize) {
         unsafe {
+            if connect_log::workspace().is_none() { return; }
             if idx != 1 { LOG_CLEAR.reset(); }
             match idx {
                 0 => LOG_SKIP = 0,

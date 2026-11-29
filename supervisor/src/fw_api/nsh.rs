@@ -25,6 +25,12 @@ fn posix_result(value: i32) -> i32 {
     if value > 0 { -value } else { value }
 }
 
+/// Runs a command on the isolated task that owns it.
+pub unsafe fn nsh_system(command: *const u8) -> i32 {
+    let f: unsafe extern "C" fn(*const u8) -> i32 = transmute(fwaddr::NSH_SYSTEM as usize);
+    libc_result(f(command))
+}
+
 /// Creates an isolated NuttX task (not a pthread sharing the UI fd table).
 /// The stock caller and a raw-instruction probe establish the six arguments.
 /// A NULL argv is essential: p67 prepends name itself, producing argc=1.

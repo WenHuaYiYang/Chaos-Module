@@ -18,7 +18,8 @@ use crate::page::kit::{MenuSpec, RowKind, RowModel, RowSub, ToggleDef};
 // 代价: 原生应用最多注册 14 页, 再多会在安装过程中黑屏自重启(机制未验证, 按硬上限处理);
 // 所以文件管理从 6 级压到 3 级腾出三个 page_id(页4/5/6) —— 注册总数仍是 14, 只是重新分配。
 //
-// 行位分配都受 MAX_ROWS_PER_PAGE(=12) 封顶: 条目行从行 0 起排, 页5/页6 的行 11 固定"返回"。
+// 行位分配都受 MAX_ROWS_PER_PAGE 封顶(常量在 state.rs, 当前 16 —— 不要再照抄数字):
+// 条目行从行 0 起排, 页5/页6 的行 11 固定"返回"。
 
 /// 图标列表的第 0 个行槽(页6: 行0..9 共 10 行, 行11 返回)
 const ICON_ROW0: usize = 0;
@@ -45,8 +46,6 @@ unsafe fn restore_blur_status() -> *const u8 { crate::res_hook::status() }
 
 static RESTORE_FONT_DEF: ToggleDef = ToggleDef {
     get: restore_font_get, toggle: restore_font_toggle, status: Some(restore_font_status) };
-static S541_DEF: ToggleDef = ToggleDef {
-    get: crate::s541_launcher::enabled, toggle: crate::s541_launcher::toggle, status: None };
 static RESTORE_BLUR_DEF: ToggleDef = ToggleDef {
     get: restore_blur_get, toggle: restore_blur_toggle, status: Some(restore_blur_status) };
 
@@ -59,7 +58,6 @@ static BEAUTIFY_ROWS: &[RowModel] = &[
     RowModel::nav("更换字体\0".as_bytes(), Pid::FontList as u32),
     RowModel::nav("桌面图标\0".as_bytes(), Pid::IconSub as u32),
     RowModel::nav("应用列表设置\0".as_bytes(), Pid::AppList as u32),
-    RowModel::toggle("s541控制按钮\0".as_bytes(), &S541_DEF),
     RowModel::section("模糊与背景\0".as_bytes()),
     RowModel::nav("系统模糊\0".as_bytes(), Pid::Blur as u32),
     RowModel::nav("模糊区域\0".as_bytes(), Pid::BlurZone as u32),
@@ -70,6 +68,13 @@ static BEAUTIFY_ROWS: &[RowModel] = &[
 
 impl MenuSpec for BeautifyPage {
     fn rows(&self) -> &'static [RowModel] { BEAUTIFY_ROWS }
+    fn row_visible(&self, row: &RowModel) -> bool {
+        if matches!(row.kind, RowKind::Nav(pid) if pid == Pid::BlurParams as u32) {
+            unsafe { crate::corona_blur::available() }
+        } else {
+            true
+        }
+    }
 }
 
 impl Page for BeautifyPage {
@@ -163,7 +168,7 @@ unsafe fn blur_row_checked(slot: usize) -> bool {
 }
 unsafe fn blur_row_refresh(slot: usize) {
     let pid = st_rd!(FG_PAGE) as usize;
-    if pid > MAX_PID { return; }
+    if !page_known(pid) { return; }
     let r = read_volatile(page_rows_ptr(pid).add(slot));
     if r != 0 {
         fw_api::row_update(r, fw_api::NONE_PTR, fw_api::NONE_PTR, fw_api::NONE_PTR, 0,
@@ -175,14 +180,16 @@ unsafe fn blur_choices_refresh() {
     for slot in 0..3usize { blur_row_refresh(slot); }
 }
 unsafe fn blur_status_ptr() -> *const u8 { crate::background_home::status().as_ptr() }
+const BLUR_V2_LABEL: &[u8] = "模糊 V2\0".as_bytes();
+const BLUR_V3_LABEL: &[u8] = "模糊 V3\0".as_bytes();
 
 /// 页4 行模型(菜单骨架; 返回靠标题栏返回键):
 ///   0 系统背景 / 1 V2 / 2 V3 / 3 状态 / 4 旧版 / 5 区域。
 /// V2 = 原版 SysPatch IIR（按间隔重采）；V3 = V2 画质 + 场景门控采集 + 卡住兜底。
 static BLUR_ROWS: &[RowModel] = &[
     RowModel::action("系统背景\0".as_bytes(), blur_off, fw_api::trailing::CHECKBOX, Some(blur_row_refresh)),
-    RowModel::action("模糊 V2\0".as_bytes(), blur_pick_v2, fw_api::trailing::CHECKBOX, Some(blur_row_refresh)),
-    RowModel::action("模糊 V3\0".as_bytes(), blur_pick_v3, fw_api::trailing::CHECKBOX, Some(blur_row_refresh)),
+    RowModel::action(BLUR_V2_LABEL, blur_pick_v2, fw_api::trailing::CHECKBOX, Some(blur_row_refresh)),
+    RowModel::action(BLUR_V3_LABEL, blur_pick_v3, fw_api::trailing::CHECKBOX, Some(blur_row_refresh)),
     RowModel { label: "状态\0".as_bytes(), sub: RowSub::Dyn(blur_status_ptr),
                kind: RowKind::Display, trailing: 0, refresh: None },
     RowModel { label: "旧版选项\0".as_bytes(), sub: RowSub::Static("关闭上面的模糊后生效\0".as_bytes()),
@@ -193,6 +200,13 @@ static BLUR_ROWS: &[RowModel] = &[
 
 impl MenuSpec for BlurPage {
     fn rows(&self) -> &'static [RowModel] { BLUR_ROWS }
+    fn row_visible(&self, row: &RowModel) -> bool {
+        if row.label == BLUR_V2_LABEL || row.label == BLUR_V3_LABEL {
+            unsafe { crate::corona_blur::available() }
+        } else {
+            true
+        }
+    }
 }
 
 impl Page for BlurPage {
@@ -442,8 +456,9 @@ unsafe fn zone3_toggle() {
     }
 }
 static ZONE3_DEF: ToggleDef = ToggleDef { get: zone3_get, toggle: zone3_toggle, status: None };
-unsafe fn zone4_get() -> bool { crate::blur_zone::on(4) }
+unsafe fn zone4_get() -> bool { crate::corona_blur::atlas_available() && crate::blur_zone::on(4) }
 unsafe fn zone4_toggle() {
+    if !crate::corona_blur::atlas_available() { return; }
     if crate::blur_zone::set(4, !crate::blur_zone::on(4)) {
         crate::background_home::remount();
     }
@@ -451,13 +466,12 @@ unsafe fn zone4_toggle() {
 static ZONE4_DEF: ToggleDef = ToggleDef { get: zone4_get, toggle: zone4_toggle, status: None };
 
 static ZONE_ROWS: &[RowModel] = &[
-    RowModel { label: "模糊区域设置\0".as_bytes(), sub: RowSub::Static("按钮底板仅在模糊V2下生效\0".as_bytes()),
-               kind: RowKind::Display, trailing: 0, refresh: None },
+    RowModel::display("模糊区域设置\0".as_bytes()),
     RowModel::toggle("启动器\0".as_bytes(), &ZONE0_DEF),
     RowModel::toggle("控制中心\0".as_bytes(), &ZONE1_DEF),
     RowModel::toggle("小部件\0".as_bytes(), &ZONE2_DEF),
     RowModel::toggle("通知中心\0".as_bytes(), &ZONE3_DEF),
-    RowModel { label: "控制中心按钮\0".as_bytes(), sub: RowSub::Static("仅模糊V2：圆角暗色模糊底板\0".as_bytes()),
+    RowModel { label: "控制中心按钮\0".as_bytes(), sub: RowSub::Static("模糊 V2 / V3 的圆角底板\0".as_bytes()),
                kind: RowKind::Toggle(&ZONE4_DEF), trailing: fw_api::trailing::SWITCH, refresh: None },
     RowModel { label: "关闭通知区域恢复原图标\0".as_bytes(), sub: RowSub::Static("同时撤销通知图标去黑底\0".as_bytes()),
                kind: RowKind::Display, trailing: 0, refresh: None },
@@ -465,6 +479,13 @@ static ZONE_ROWS: &[RowModel] = &[
 
 impl MenuSpec for BlurZonePage {
     fn rows(&self) -> &'static [RowModel] { ZONE_ROWS }
+    fn row_visible(&self, row: &RowModel) -> bool {
+        if matches!(row.kind, RowKind::Toggle(def) if core::ptr::eq(def, &ZONE4_DEF)) {
+            unsafe { crate::corona_blur::atlas_available() }
+        } else {
+            true
+        }
+    }
 }
 
 impl Page for BlurZonePage {

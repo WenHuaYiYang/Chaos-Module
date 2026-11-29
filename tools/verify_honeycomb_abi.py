@@ -33,7 +33,7 @@ VALUES = {
 
 def verify(data):
     require(hashlib.sha256(data).hexdigest() == SHA256, "wrong image: expected p67/3.101.043 AP")
-    source = (ROOT/"supervisor/src/fw_api/fwaddr.rs").read_text()
+    source = (ROOT/"supervisor/src/fw_api/fwaddr.rs").read_text(encoding='utf-8')
     for name, expected in VALUES.items():
         matches = re.findall(r"pub const " + name + r": u32 = (0x[0-9a-fA-F_]+);", source)
         require(len(matches) == 1 and int(matches[0].replace("_", ""),16) == expected,

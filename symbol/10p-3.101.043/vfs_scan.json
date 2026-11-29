@@ -1,0 +1,172 @@
+{
+  "note": "VFS 层候选函数，需人工核对才能写进 symbols.json",
+  "shared_bl_targets": [
+    "0x0C1B9128",
+    "0x0C1B9700",
+    "0x0C1B979C",
+    "0x0C1BA00C",
+    "0x0C1BA02C",
+    "0x0C1BA06C",
+    "0x0C1BA7E4",
+    "0x0C1BA824",
+    "0x0C1BA908",
+    "0x0C1D058E",
+    "0x0C1D05D6",
+    "0x0C1D05DE",
+    "0x0C1D06B0",
+    "0x0C1D0A7C",
+    "0x0C1D0A8A",
+    "0x0C1D119C",
+    "0x0C1D12DA",
+    "0x0C1D13E2",
+    "0x0C1D1450",
+    "0x0C1D1456",
+    "0x0C1D1470",
+    "0x0C1D1566",
+    "0x0C1D1578",
+    "0x0C1D15B2",
+    "0x0C1D15C0",
+    "0x0C1D15DA",
+    "0x0C1D161E",
+    "0x0C1D16B6",
+    "0x0C1D16C6",
+    "0x0C1D2396",
+    "0x0C1E4180",
+    "0x0C1E45BC",
+    "0x0C1E52E8",
+    "0x0C1E67C4",
+    "0x0C1EA874",
+    "0x0C1F8FF8",
+    "0x0C589518"
+  ],
+  "candidates": [
+    {
+      "addr": "0x0C1D0524",
+      "insns": 38,
+      "shared": [
+        "0x0C1B9700",
+        "0x0C1B979C",
+        "0x0C1D058E",
+        "0x0C1D05D6",
+        "0x0C1D05DE"
+      ]
+    },
+    {
+      "addr": "0x0C1D05E8",
+      "insns": 48,
+      "shared": [
+        "0x0C1BA06C",
+        "0x0C1BA7E4",
+        "0x0C1E67C4",
+        "0x0C1F8FF8"
+      ]
+    },
+    {
+      "addr": "0x0C1D1238",
+      "insns": 13,
+      "shared": [
+        "0x0C1D119C"
+      ]
+    },
+    {
+      "addr": "0x0C1D1258",
+      "insns": 22,
+      "shared": [
+        "0x0C1B9700",
+        "0x0C1B979C",
+        "0x0C1D119C"
+      ]
+    },
+    {
+      "addr": "0x0C1D129E",
+      "insns": 23,
+      "shared": [
+        "0x0C1B9700",
+        "0x0C1B979C",
+        "0x0C1D119C",
+        "0x0C1D12DA"
+      ]
+    },
+    {
+      "addr": "0x0C1D1648",
+      "insns": 46,
+      "shared": [
+        "0x0C1BA00C",
+        "0x0C1BA02C",
+        "0x0C1BA06C",
+        "0x0C1BA7E4",
+        "0x0C1BA824",
+        "0x0C1D16B6",
+        "0x0C1D16C6",
+        "0x0C1F8FF8"
+      ]
+    },
+    {
+      "addr": "0x0C1D2354",
+      "insns": 34,
+      "shared": [
+        "0x0C1BA06C",
+        "0x0C1BA7E4",
+        "0x0C1D2396",
+        "0x0C1F8FF8"
+      ]
+    },
+    {
+      "addr": "0x0C1D2444",
+      "insns": 37,
+      "shared": [
+        "0x0C1BA06C",
+        "0x0C1BA7E4",
+        "0x0C1E45BC",
+        "0x0C1F8FF8"
+      ]
+    },
+    {
+      "addr": "0x0C1D25F4",
+      "insns": 17,
+      "shared": [
+        "0x0C1B9700",
+        "0x0C1E45BC"
+      ]
+    },
+    {
+      "addr": "0x0C1D2642",
+      "insns": 16,
+      "shared": [
+        "0x0C1B9700",
+        "0x0C1E45BC"
+      ]
+    },
+    {
+      "addr": "0x0C1D26C4",
+      "insns": 20,
+      "shared": [
+        "0x0C1BA7E4",
+        "0x0C1F8FF8"
+      ]
+    },
+    {
+      "addr": "0x0C1D2A7C",
+      "insns": 32,
+      "shared": [
+        "0x0C1B9700",
+        "0x0C1B979C"
+      ]
+    },
+    {
+      "addr": "0x0C1D2AE8",
+      "insns": 38,
+      "shared": [
+        "0x0C1B9700",
+        "0x0C1B979C"
+      ]
+    },
+    {
+      "addr": "0x0C1D2CD0",
+      "insns": 8,
+      "shared": [
+        "0x0C1F8FF8"
+      ]
+    }
+  ]
+}

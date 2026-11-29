@@ -81,10 +81,26 @@ mod fw_api {
         pub unsafe fn pack_animation_active(active:bool,period:u32)->bool { with(|u|{u.timer=active;u.period=period;});true }
     }
 }
+#[cfg(unix)]
 unsafe extern "C" { fn mmap(at:*mut core::ffi::c_void,size:usize,prot:i32,flags:i32,fd:i32,offset:isize)->*mut core::ffi::c_void; }
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn VirtualAlloc(at: *mut core::ffi::c_void, size: usize, kind: u32, access: u32)
+        -> *mut core::ffi::c_void;
+}
 fn setup(mask:Option<u64>,count:usize) {
     unsafe {
+        #[cfg(unix)]
         assert_eq!(mmap(0x20000000usize as *mut _,0x400000,3,0x32,-1,0) as usize,0x20000000);
+        #[cfg(windows)]
+        {
+            static MAP: std::sync::Once = std::sync::Once::new();
+            MAP.call_once(|| {
+                assert_eq!(VirtualAlloc(0x20000000usize as *mut _, 0x400000, 0x3000, 4) as usize, 0x20000000);
+            });
+            core::ptr::write_bytes(0x20000000usize as *mut u8, 0, 0x400000);
+        }
         animation::reset_for_test();
     }
     let mut u=Ui { files:BTreeMap::new(),fds:BTreeMap::new(),next_fd:3,icons:BTreeMap::new(),registry:BTreeMap::new(),
@@ -146,6 +162,17 @@ fn pixels(pointer:u32)->Vec<u8> {
 #[test]fn leaving_desktop_restores_poster_and_closes_streams() {
     setup(Some(1),1);tick(0);with(|u|u.home=false);fast(50);fast(100);
     assert!(is_file(source(100)));with(|u|{assert!(u.fds.is_empty());assert!(!u.timer);});
+}
+#[test]fn disabling_the_plugin_restores_a_living_image_before_retiring_frames() {
+    setup(Some(1),1);tick(0);assert!(!is_file(source(100)));
+    unsafe { animation::disable_for_test(); }
+    with(|u|u.file_oom=true);
+    fast(50);assert!(!is_file(source(100)));
+    with(|u|{assert!(u.drops.is_empty());u.file_oom=false;});
+    fast(100);assert!(is_file(source(100)));fast(150);
+    let done=with(|u|{assert!(!u.timer && u.fds.is_empty());(u.opens,u.writes)});
+    fast(200);
+    with(|u|assert_eq!((u.opens,u.writes),done));
 }
 #[test]fn switching_or_removing_pack_does_not_keep_old_animation_streams() {
     setup(Some(1),1);tick(0);with(|u|{u.pack=0;u.epoch+=1;u.ready=false;});tick(50);tick(100);

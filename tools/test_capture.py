@@ -116,7 +116,7 @@ def main():
             for frame in range(6):
                 animation.seek(frame); duration += animation.info["duration"]
                 assert animation.convert("RGB").tobytes() == noise_rgb(frame + 1)
-            expected = int((directory / "slow-duration.txt").read_text())
+            expected = int((directory / "slow-duration.txt").read_text(encoding='utf-8'))
             assert abs(duration - expected) < 0.001 and duration > 6 * 17
         with Image.open(directory / "gaps.apng") as animation:
             assert animation.n_frames == 4; duration = 0

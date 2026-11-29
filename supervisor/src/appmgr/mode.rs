@@ -234,9 +234,9 @@ pub(crate) unsafe fn do_mode_apply() {
         MIG_N = 0;
         let mut i = 0usize;
         while i < APP_N && MIG_N < APP_MAX {
-            if read_volatile((core::ptr::addr_of!(E_SRC) as *const u8).add(i)) == 1 {
-                let dst = (core::ptr::addr_of_mut!(MIG_BUF) as *mut u8).add(MIG_N * PKG_CAP);
-                let src = (core::ptr::addr_of!(E_PKG) as *const u8).add(i * PKG_CAP);
+            if read_volatile((core::ptr::addr_of!((*storage()).e_src) as *const u8).add(i)) == 1 {
+                let dst = (core::ptr::addr_of_mut!((*storage()).mig_buf) as *mut u8).add(MIG_N * PKG_CAP);
+                let src = (core::ptr::addr_of!((*storage()).e_pkg) as *const u8).add(i * PKG_CAP);
                 let mut k = 0usize;
                 while k < PKG_CAP {
                     write_volatile(dst.add(k), read_volatile(src.add(k)));
@@ -249,11 +249,11 @@ pub(crate) unsafe fn do_mode_apply() {
         let keep_before = KEEP_N;
         let mut moved = 0usize;
         while moved < MIG_N {
-            let p = (core::ptr::addr_of!(MIG_BUF) as *const u8).add(moved * PKG_CAP);
+            let p = (core::ptr::addr_of!((*storage()).mig_buf) as *const u8).add(moved * PKG_CAP);
             if !move_hide_to_vis(p) {
                 let mut j = 0usize;
                 while j < moved {
-                    let q = (core::ptr::addr_of!(MIG_BUF) as *const u8).add(j * PKG_CAP);
+                    let q = (core::ptr::addr_of!((*storage()).mig_buf) as *const u8).add(j * PKG_CAP);
                     if move_vis_to_hide(q) { apply_pkg(true, q); }
                     j += 1;
                 }
@@ -269,7 +269,7 @@ pub(crate) unsafe fn do_mode_apply() {
                 if move_vis_to_hide(p) { apply_pkg(true, p); }
                 let mut j = 0usize;
                 while j < moved {
-                    let q = (core::ptr::addr_of!(MIG_BUF) as *const u8).add(j * PKG_CAP);
+                    let q = (core::ptr::addr_of!((*storage()).mig_buf) as *const u8).add(j * PKG_CAP);
                     if move_vis_to_hide(q) { apply_pkg(true, q); }
                     j += 1;
                 }
@@ -289,7 +289,6 @@ pub(crate) unsafe fn do_mode_apply() {
     }
 }
 
-static mut SNAP: [[u8; PKG_CAP]; APP_MAX] = [[0; PKG_CAP]; APP_MAX];
 
 /// 深度隐藏的统一重放: 隐藏表(以及旧版 keep 名单)里的每个应用,
 /// ①若还在 apps.json 里就搬进 apps.json_hide; ②把节点 bit0 置 1 并摘图标。
@@ -299,10 +298,10 @@ pub(crate) unsafe fn deep_apply_all() -> (usize, usize, usize) {
     APP_N = 0;
     if load_file(HID_PATH.as_ptr()) {
         if parse_registry(1) == 0 {
-            let base = core::ptr::addr_of!(E_PKG) as *const u8;
+            let base = core::ptr::addr_of!((*storage()).e_pkg) as *const u8;
             let mut i = 0usize;
             while i < APP_N && n < APP_MAX {
-                let dst = (core::ptr::addr_of_mut!(SNAP) as *mut u8).add(n * PKG_CAP);
+                let dst = (core::ptr::addr_of_mut!((*storage()).snap) as *mut u8).add(n * PKG_CAP);
                 cpy_n(dst, base.add(i * PKG_CAP), PKG_CAP);
                 n += 1;
                 i += 1;
@@ -316,11 +315,11 @@ pub(crate) unsafe fn deep_apply_all() -> (usize, usize, usize) {
         let mut dup = false;
         let mut j = 0usize;
         while j < n {
-            if cstr_eq((core::ptr::addr_of!(SNAP) as *const u8).add(j * PKG_CAP), p) { dup = true; break; }
+            if cstr_eq((core::ptr::addr_of!((*storage()).snap) as *const u8).add(j * PKG_CAP), p) { dup = true; break; }
             j += 1;
         }
         if !dup {
-            let dst = (core::ptr::addr_of_mut!(SNAP) as *mut u8).add(n * PKG_CAP);
+            let dst = (core::ptr::addr_of_mut!((*storage()).snap) as *mut u8).add(n * PKG_CAP);
             cpy_n(dst, p, PKG_CAP);
             n += 1;
         }
@@ -330,7 +329,7 @@ pub(crate) unsafe fn deep_apply_all() -> (usize, usize, usize) {
     let mut moved = 0usize;
     let mut i = 0usize;
     while i < n {
-        let p = (core::ptr::addr_of!(SNAP) as *const u8).add(i * PKG_CAP);
+        let p = (core::ptr::addr_of!((*storage()).snap) as *const u8).add(i * PKG_CAP);
         if capture(p, 0) {
             if move_vis_to_hide(p) { moved += 1; }
         }
@@ -345,6 +344,30 @@ pub(crate) unsafe fn deep_apply_all() -> (usize, usize, usize) {
     if KEEP_N != 0 { KEEP_N = 0; let _ = keep_save(); }
     reload();
     (found, moved, n)
+}
+
+/// Existing hidden entries remain a durable user setting. When the editing
+/// plugin is absent, apply the setting with temporary storage.
+unsafe fn repair_deep_hidden(resync: bool) -> Option<(usize, usize, usize)> {
+    if enabled() {
+        if resync { let _ = fw_api::quickapp_resync_missing(); }
+        return Some(deep_apply_all());
+    }
+    keep_load();
+    if KEEP_N == 0 && !path_exists(HID_PATH.as_ptr()) {
+        return Some((0, 0, 0));
+    }
+    let size = core::mem::size_of::<Workspace>();
+    let allocation = fw_api::heap_malloc(size as u32);
+    if allocation == 0 { return None; }
+    core::ptr::write_bytes(allocation as *mut u8, 0, size);
+    COMPATIBILITY_WORKSPACE = allocation as *mut Workspace;
+    if resync { let _ = fw_api::quickapp_resync_missing(); }
+    let result = deep_apply_all();
+    COMPATIBILITY_WORKSPACE = core::ptr::null_mut();
+    APP_LOADED = 0;
+    fw_api::fw_free(allocation);
+    Some(result)
 }
 
 /// tick: 重放隐藏名单 —— 进页时发现注册表包名集合变化(新装应用)会自动触发,
@@ -431,8 +454,7 @@ pub(crate) unsafe fn boot_apply() {
         }
         return;
     }
-    let _ = fw_api::quickapp_resync_missing();
-    let (found, _moved, n) = deep_apply_all();
+    let Some((found, _moved, n)) = repair_deep_hidden(true) else { return; };
     if n == 0 || found >= n || BOOT_TRIES >= 300 {
         BOOT_APPLIED = 1;
 
@@ -507,9 +529,8 @@ pub(crate) unsafe fn watch_keep() {
         WATCH_CHG = 0;
         if apply_mode_is_keep() {
             let _ = keep_apply_all();
-        } else {
-            let _ = fw_api::quickapp_resync_missing();
-            let _ = deep_apply_all();
+        } else if repair_deep_hidden(true).is_none() {
+            WATCH_CHG = 1;
         }
     } else if FALLBACK.take(now, if awake { 60000 } else { 240000 }) {
         // 兜底: 集合没变但节点被重建/bit0 被清, 每分钟(慢拍 4 分钟)整表重放一次。
@@ -518,8 +539,8 @@ pub(crate) unsafe fn watch_keep() {
         // (the branch above) are worth a log line.
         if apply_mode_is_keep() {
             let _ = keep_apply_all();
-        } else {
-            let _ = deep_apply_all();
+        } else if repair_deep_hidden(false).is_none() {
+            WATCH_CHG = 1;
         }
     }
     WATCH_BUSY = 0;

@@ -23,7 +23,7 @@ def static(image):
     require(image[0x2CB7EA58-0x2C0C0000:0x2CB7EA58-0x2C0C0000+7]==b'reboot\0', 'reboot literal changed')
     require(word(0x0C23C6D4)==0x2CB2E2C4, 'stock meminfo consumer changed')
     require(image[0x2CB2E2C4-0x2C0C0000:0x2CB2E2C4-0x2C0C0000+14]==b'/proc/meminfo\0', 'proc path changed')
-    addresses=(ROOT/'supervisor/src/fw_api/fwaddr.rs').read_text()
+    addresses=(ROOT/'supervisor/src/fw_api/fwaddr.rs').read_text(encoding='utf-8')
     values=re.findall(r'pub const CLOCK_GETTIME: u32 = (0x[0-9a-fA-F_]+);', addresses)
     require(len(values)==1 and int(values[0].replace('_',''),16)==0x0C201FE1, 'production clock must be exact odd Thumb callable')
     print('PASS exact AP, CLOCK_MONOTONIC dispatcher, reboot command-table row, stock proc/meminfo literal, production odd Thumb address')

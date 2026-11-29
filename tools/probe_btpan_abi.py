@@ -59,7 +59,7 @@ class Probe(Machine):
 
 
 def header_contract():
-    text = (ROOT / 'supervisor/network/include/bt_addresses.h').read_text()
+    text = (ROOT / 'supervisor/network/include/bt_addresses.h').read_text(encoding='utf-8')
     expected = {
         'BT_SOCKET_CLIENT_SENDRECV': 0x0C3AC47D,
         'BT_ADAPTER_REGISTER': 0x0C3AF3E9,

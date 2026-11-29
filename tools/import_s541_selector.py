@@ -31,7 +31,7 @@ if args.source.is_dir():
         (out / f'selector-{[0,2,1][mode]}.bgra').write_bytes(pixels)
     print('已从原版PNG合成透明控制条，使用Lanczos抗锯齿与预乘BGRA')
     raise SystemExit(0)
-text = args.source.read_text()
+text = args.source.read_text(encoding='utf-8')
 for mode in range(3):
     body = re.search(r'selector_asset_' + str(mode) + r'\[\]\s*=\s*\{([^}]+)', text).group(1)
     rle = [int(x) for x in re.findall(r'\d+', body)]

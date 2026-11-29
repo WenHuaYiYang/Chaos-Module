@@ -716,7 +716,7 @@ pub(crate) unsafe fn apply_finish() {
         return;
     }
     let fg = st_rd!(FG_PAGE) as usize;
-    if fg > MAX_PID || PAGES[fg].built == 0 {
+    if !page_known(fg) || PAGES[fg].built == 0 {
         return;
     }
     // 前台是我们自己的页: 这一拍起不碰任何对象。界面等引擎重建, 补差量等退场 + 静置。

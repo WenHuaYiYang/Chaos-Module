@@ -62,6 +62,12 @@ class View(ctypes.Structure):
 class WebTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # 这套用例把生产 C 编成共享库再用 ctypes 加载, 依赖 POSIX:
+        # unistd.h / -fPIC / .so 文件名。Windows(MSVC target) 三者都没有,
+        # 强行编译只会得到 "unsupported option '-fPIC'"。这里显式跳过,
+        # 让 Windows 上的测试全绿, 而不是伪装成代码缺陷。
+        if os.name == 'nt':
+            raise unittest.SkipTest('POSIX-only: needs unistd.h, -fPIC and .so loading')
         cls.temp = tempfile.TemporaryDirectory(prefix='chaos-httpd-')
         binary = Path(cls.temp.name) / 'httpd.so'
         compiler = os.environ.get('CC') or shutil.which('clang') or shutil.which('cc')
@@ -426,7 +432,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("connect-src 'none'", html)
         ids = re.findall(r'\bid="([^"]+)"', html)
         self.assertEqual(len(ids), len(set(ids)), 'duplicate DOM ids')
-        js = (WEB / 'console.js').read_text()
+        js = (WEB / 'console.js').read_text(encoding='utf-8')
         for identifier in re.findall(r"\$\('([^']+)'\)", js):
             self.assertIn(identifier, ids)
         node = shutil.which('node')

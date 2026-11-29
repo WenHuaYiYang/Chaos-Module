@@ -55,6 +55,15 @@ static HOME_ROWS: &[RowModel] = &[
 impl MenuSpec for InfoPage {
     fn rows(&self) -> &'static [RowModel] { HOME_ROWS }
     fn first_slot(&self) -> usize { 3 }
+    fn row_visible(&self, row: &RowModel) -> bool {
+        match row.kind {
+            kit::RowKind::Nav(pid) if pid == Pid::AppMgr as u32 => crate::appmgr::enabled(),
+            kit::RowKind::Nav(pid) if pid == Pid::Files as u32 => crate::file_manager::workspace().is_some(),
+            kit::RowKind::Nav(pid) if pid == Pid::Nsh as u32 => crate::terminal_ui::available(),
+            kit::RowKind::Nav(pid) if pid == Pid::Exp as u32 => crate::btpan::available(),
+            _ => true,
+        }
+    }
 }
 
 /// 读缓存里的占用百分比(0=存储 1=内存)。render 建条时用, 不碰 procfs。
@@ -112,6 +121,23 @@ impl Page for InfoPage {
                 &RowSpec::display("上次充电时间\0".as_bytes(), charge_text()));
             if charge == 0 { return Err(PageError::RowFailed(15)); }
             frame::build(self, ctx, charge)?;
+            // 插件卡片接在静态菜单之后。行槽 14 是这一页唯一空着的槽
+            // (0/1/2 自绘状态区、3..13 菜单、15 充电时间)，见 plugin_card 里的说明。
+            // 锚点必须是"视觉上最后一行"。充电时间行虽然建在槽 15，但它挂在
+            // 内存数据行下面、视觉上在菜单**上方**，拿它当锚点会把卡片画到屏幕外。
+            // HOME_ROWS 占 3..13，只有这一段才是菜单尾部。
+            let last = {
+                let rows = page_rows_ptr(0);
+                let mut last = charge;
+                let mut i = 3usize;
+                while i <= 13 {
+                    let h = read_volatile(rows.add(i));
+                    if h != 0 { last = h; }
+                    i += 1;
+                }
+                last
+            };
+            crate::plugin_card::render(ctx, last)?;
             // 主页行的字体不再在这里特殊处理: 逐对象补写(font_tree)会按每个标签
             // 自己的行盒选脸, 覆盖所有页面。这里再无条件写 28px 基准 face 反而
             // 会和它打架(实测: 主页导航行 28px 观感正常, 但同一规则套到列表行就偏大)。
@@ -126,10 +152,18 @@ impl Page for InfoPage {
     }
 
     fn on_click(&self, idx: usize) {
+        // 插件卡片是运行期才知道的行，不在 HOME_ROWS 里，单独派发。
+        if idx == crate::plugin_card::CARD_SLOT {
+            unsafe { crate::plugin_card::click_card(); }
+            return;
+        }
         // 导航派发全部在行模型里(Nav); 数据行槽 0..2 不在模型里, kit 派发会跳过。
         unsafe { menu_click(self, idx) }
     }
-    fn is_switch_row(&self,idx:usize)->bool{crate::page::kit::menu_is_switch(self,idx)}
+    fn is_switch_row(&self,idx:usize)->bool{
+        if idx == crate::plugin_card::CARD_SLOT { return false; }
+        crate::page::kit::menu_is_switch(self,idx)
+    }
     fn on_switch(&self,idx:usize){unsafe{crate::page::kit::menu_switch(self,idx);}}
 
     fn needs_tick(&self) -> bool { unsafe {

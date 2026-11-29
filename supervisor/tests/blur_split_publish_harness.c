@@ -2,6 +2,11 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "../corona_plugin_memory.h"
+static struct chaos_blur_storage storage;
+static struct chaos_blur_storage *chaos_blur_buffers=&storage;
+#define CHAOS_CORONA_PLUGIN_MEMORY 1
+#define P67_BLUR_OUTPUT_BUTTONS(index) (storage.published_buttons[index])
 #include "../syspatch_blur/chaos_filter.h"
 #include "../corona_vendor/include/resource_hook_p67_blur.h"
 #include "../control_center_button_pixels.h"

@@ -240,5 +240,9 @@ mod page {
 pub mod checklist;
 use page::*;
 const MAX_PID: usize = 42;
+// kit/checklist.rs 用 `use crate::*`, 会从 crate 根解析 page_known。生产里它由
+// ui.rs 提供(内置页 + 插件页统一判据); harness 没有 ui.rs, 在这里补上:
+// 本 harness 只有 1 个页, 页号 0 视为已知。
+const fn page_known(pid: usize) -> bool { pid == 0 }
 fn row_cb() -> u32 { 2000 }
 unsafe fn cstr_len(p: *const u8) -> usize { std::ffi::CStr::from_ptr(p.cast()).to_bytes().len() }

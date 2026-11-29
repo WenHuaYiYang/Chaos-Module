@@ -4,7 +4,8 @@ extern int32_t chaos_connect_terminal_start(void),chaos_connect_terminal_state(v
 extern int32_t chaos_connect_terminal_send(const uint8_t *,uint32_t);
 extern uint32_t chaos_connect_terminal_receive(uint8_t *,uint32_t);
 extern void chaos_connect_terminal_stop(void);
-static uint32_t terminal_lease,terminal_serial;
+extern uint32_t chaos_connect_terminal_epoch(void);
+static uint32_t terminal_lease,terminal_serial,terminal_epoch;
 static uint8_t terminal_output[CC_CHUNK+9];
 static void ccf_terminal_stop(void){
  if(terminal_lease){terminal_lease=0;chaos_connect_terminal_stop();chaos_connect_log("NSH终端会话结束，取消待执行输入并回收独立PTY");}
@@ -15,11 +16,14 @@ static void ccf_terminal_reply(uint8_t op,uint16_t req,uint32_t count){
  ccf_send(op,req,CCF_ST_OK,terminal_output,9+count);
 }
 static void ccf_terminal_dispatch(uint8_t op,uint16_t req,const uint8_t *p,uint32_t n){
+ const uint32_t current_epoch=chaos_connect_terminal_epoch();
+ if(terminal_lease&&terminal_epoch!=current_epoch)ccf_terminal_stop();
  if(op==0x50){
   if(n){ccf_send(op,req,CCF_ST_BAD,0,0);return;}
   if(!terminal_lease){
    int rc=chaos_connect_terminal_start();
-   if(rc){ccf_send(op,req,rc==-16?CCF_ST_BUSY:CCF_ST_IO,0,0);return;}
+   if(rc){ccf_send(op,req,rc==-16?CCF_ST_BUSY:rc==-95?CCF_ST_UNSUPPORTED:CCF_ST_IO,0,0);return;}
+   terminal_epoch=current_epoch;
    ++terminal_serial;if(!terminal_serial)++terminal_serial;terminal_lease=terminal_serial;
   }
   ccf_terminal_reply(op,req,0);return;

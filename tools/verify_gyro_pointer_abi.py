@@ -20,7 +20,7 @@ VALUES = {
 
 def verify(image):
     require(hashlib.sha256(image).hexdigest() == SHA256, 'wrong AP: requires exact p67/3.101.043 image')
-    source = (ROOT/'supervisor/src/fw_api/fwaddr.rs').read_text()
+    source = (ROOT/'supervisor/src/fw_api/fwaddr.rs').read_text(encoding='utf-8')
     for name, address in VALUES.items():
         matches = re.findall(r'pub const '+name+r': u32 = (0x[0-9A-Fa-f_]+);', source)
         require(len(matches) == 1 and int(matches[0].replace('_', ''), 16) == address,
@@ -50,7 +50,7 @@ def verify(image):
             'native sensor_gyro metadata/event size changed')
     # Page identity reuses sys.rs rather than adding a new native call. Check the
     # actual stock top-root accessor, manager literal and watch-face visibility load.
-    sys_source = (ROOT/'supervisor/src/fw_api/sys.rs').read_text()
+    sys_source = (ROOT/'supervisor/src/fw_api/sys.rs').read_text(encoding='utf-8')
     for name, value in {'PAGE_MGR': 0x2013EDE4, 'FW_PAGE_BY_INDEX': 0x0CA6A7CD,
                         'DESC_PAGE_ID': 0x14, 'DESC_APP_ID': 0x16,
                         'DESC_ROOT': 0x30, 'HOME_APP_ID': 16, 'WATCHFACE_ON': 0x2010C980}.items():

@@ -6,10 +6,16 @@ static unsigned chaos_v2_algorithm;
 /* Versioned parameter layout and bounds are documented in blur_v2_params.h. */
 static uint32_t chaos_v2_params[BP_COUNT]=BP_DEFAULTS;
 static uint32_t chaos_v2_params_epoch=1;
+static unsigned chaos_v2_color_valid,chaos_v2_width,chaos_v2_height;
+#ifdef CHAOS_CORONA_PLUGIN_MEMORY
+#define chaos_v2_color (chaos_blur_buffers->color)
+#define chaos_v2_button_color (chaos_blur_buffers->button_color)
+#define chaos_v2_previous_raw (chaos_blur_buffers->previous_raw)
+#else
 static unsigned char chaos_v2_color[84*130*3];
 static unsigned char chaos_v2_button_color[84*120*3];
-static unsigned chaos_v2_color_valid,chaos_v2_width,chaos_v2_height;
 static unsigned char chaos_v2_previous_raw[84*120*3];
+#endif
 static unsigned chaos_v2_previous_valid,chaos_v2_snapshot_same,chaos_v2_cached_ready;
 static uint32_t chaos_v2_filtered_epoch;
 static int chaos_v2_unchanged(void) {
@@ -45,7 +51,11 @@ static int chaos_v2_store_full(void *pixels,unsigned stride,unsigned size) {
      * then reused by four output rows; keep 8 fractional bits until the final
      * rounding so this is byte-identical to the former per-pixel formula. */
     /* Serialized by the blur owner; keep 4 KiB off the native UI stack. */
+#ifdef CHAOS_CORONA_PLUGIN_MEMORY
+    uint16_t (*horizontal)[336*3]=chaos_blur_buffers->horizontal;
+#else
     static uint16_t horizontal[2][336*3];
+#endif
     unsigned cached[2]={~0u,~0u};
     for(unsigned y=0;y<480;y++) {
         int fy=(int)y*64-96;if(fy<0)fy=0;if(fy>119*256)fy=119*256;

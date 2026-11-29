@@ -31,6 +31,7 @@ mod capture;
 mod app_icon;
 mod floating_ball;
 mod quickapp;
+pub(crate) mod plugin_list;
 // 单一页注册表(Pid / PAGE_DEFS / PAGE_TABLE)与刷新总线(dirty)。
 // 页身份三处对齐由 registry 的宏 + 编译期断言兜住; ipc.rs 的页名指针从 PAGE_DEFS 取。
 mod registry;

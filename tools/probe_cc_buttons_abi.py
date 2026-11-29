@@ -52,7 +52,7 @@ def verify(data):
     assert words[5]==112 and words[12]==256 and words[13]==256
     assert m.u.mem_read(dsc+76,1)==b'\xff'
     assert words[28:]==(0xa5a5a5a5,0xa5a5a5a5)
-    source=(ROOT/'supervisor/control_center_buttons.inc').read_text()
+    source=(ROOT/'supervisor/control_center_buttons.inc').read_text(encoding='utf-8')
     assert '#define CC_BUTTON_CLASS 0x2cdb9d6cu' in source
     assert 'P67_NATIVE(0x0c1068a9u))(object,0,12)' in source
     assert 'descriptor[12]=descriptor[13]=256u*scale' in source

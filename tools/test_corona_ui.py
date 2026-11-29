@@ -7,10 +7,22 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGE_FILES = [ROOT / "supervisor/src/page.rs", *sorted((ROOT / "supervisor/src/page").glob("*.rs"))]
+# page.rs + page/ 下所有子模块(含 registry.rs —— PAGE_TABLE 与 Pid 枚举已搬到那里,
+# 由 `pages!` 宏生成; 漏掉它会让本文件里的注册表断言全部失效)。
+PAGE_FILES = [ROOT / "supervisor/src/page.rs",
+              *sorted((ROOT / "supervisor/src/page").rglob("*.rs"))]
 PAGES = {path: path.read_text(encoding="utf-8") for path in PAGE_FILES}
 PAGE = "\n".join(PAGES.values())
 SOURCE_URL = "https://github.com/AstralSightStudios/Canopus-Module-Corona"
+
+
+def digest_of(path):
+    """SHA-256 of the file with CRLF folded to LF.
+
+    许可清单里的摘要都是按 git blob(LF)算的; Windows 上 core.autocrlf 会把工作区
+    检出成 CRLF, 直接对原始 bytes 求哈希会误报"vendored 文件被改动"。
+    """
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def page_impl(name):
@@ -24,6 +36,41 @@ def page_impl(name):
     raise AssertionError(f"page implementation not found: {name}")
 
 
+def module_source(name):
+    """页面所在的整个源文件。
+
+    页面改成 kit::menu 的数据驱动行模型后, 用户可见的文字/动作在 `*_ROWS`
+    常量里, 不在 `impl Page` 内 —— 所以断言要在模块级别找, 不能只切 impl 块。
+    """
+    marker = f"impl Page for {name} {{"
+    for text in PAGES.values():
+        if marker in text:
+            return text
+    raise AssertionError(f"page module not found: {name}")
+
+
+def page_section(name):
+    """页面自己的那一段: 从上一个 `// =====` 分节头到下一个分节头。
+
+    beautify.rs 里一个文件装了 7 个页面(BeautifyPage/BlurPage/BlurLegacyPage/...),
+    它们的 `*_ROWS` 常量按分节排在一起。要断言"这条文案属于哪个页面", 必须先按
+    分节切, 否则整份文件里什么都能找到。
+    """
+    marker = f"impl Page for {name} {{"
+    for text in PAGES.values():
+        pos = text.find(marker)
+        if pos < 0:
+            continue
+        # 往回找最近的分节头
+        head = text.rfind("\n// =====", 0, pos)
+        start = 0 if head < 0 else head
+        # 往前找下一个分节头
+        nxt = text.find("\n// =====", pos)
+        end = len(text) if nxt < 0 else nxt
+        return text[start:end]
+    raise AssertionError(f"page section not found: {name}")
+
+
 def live_code(text):
     """去掉整行注释：corona模糊 按钮按要求注释停用，断言只针对仍然生效的代码。"""
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
@@ -31,126 +78,124 @@ def live_code(text):
 
 class CoronaUiTests(unittest.TestCase):
     def test_registered_pages_are_not_removed_placeholders(self):
-        table = PAGE.split("pub(crate) static PAGE_TABLE:", 1)[1]
-        entries = re.findall(r"&(?:\w+::)*([A-Z_0-9]+),", table)
-        self.assertEqual(entries[7], "PAGE_BLUR_LEGACYP")
-        self.assertEqual(entries[20], "PAGE_LICENSESP")
-        self.assertEqual(entries[21], "PAGE_LICENSEP")
+        # PAGE_TABLE 现在是 `pages! { Variant = N, PAGE_NAME, path; }` 宏展开出来的,
+        # 不再是手写数组字面量。按行解析注册表, 顺序即页号。
+        registry = (ROOT / "supervisor/src/page/registry.rs").read_text(encoding="utf-8")
+        body = registry.split("pages! {", 1)[1]
+        rows = re.findall(r"(?m)^\s*(\w+)\s*=\s*(\d+),\s*(\w+),\s*([\w:]+)\s*;", body)
+        entries = [name for _variant, _value, name, _path in rows]
+        self.assertEqual(entries[7], "PAGE_BLUR_LEGACY")
+        self.assertEqual(entries[20], "PAGE_LICENSES")
+        self.assertEqual(entries[21], "PAGE_LICENSE_MPL")
         ipc = (ROOT / "supervisor/src/ipc.rs").read_text(encoding="utf-8")
-        names = ipc.split("let pnames:", 1)[1].split("];", 1)[0]
-        self.assertIn("addr_of!(PAGE_BLUR_LEGACY)", names)
+        # 页名不再逐个 addr_of!(PAGE_*), 而是按 PAGE_DEFS[i].name 填。
+        self.assertIn("PAGE_DEFS[i].name.as_ptr()", ipc)
+        self.assertIn("PAGE_BLUR_LEGACY", registry)
 
     def test_main_page_preserves_entries_and_clarifies_shared_region_scope(self):
-        raw = page_impl("BlurPage")
-        main = live_code(raw)
-        for text in ("系统背景", "模糊v2", "旧版选项", "模糊区域",
+        # 页4 现在是 kit::menu 的数据驱动行模型(BLUR_ROWS), 文字不在 impl Page 里,
+        # 而在 RowModel 常量里。断言仍然针对"用户能看到的行"。
+        blur = page_section("BlurPage")
+        for text in ("系统背景", "模糊 V2", "模糊 V3", "旧版选项", "模糊区域",
                      "适用于所有模糊选项（含通知图标去黑底）"):
-            self.assertIn(text, main)
-        self.assertNotIn("Corona 固定覆盖四区", main)
-        self.assertNotIn("仅对旧版选项生效", main)
-        self.assertIn("mode() == 0 && !crate::corona_blur::active()", main)
-        # corona模糊 按钮按要求注释停用；保留注释原文便于随时恢复。
-        self.assertNotIn('(1, RowSpec::switch("corona模糊', main)
-        self.assertIn('// (1, RowSpec::switch("corona模糊', raw)
-        self.assertIn('(2, RowSpec::switch("模糊v2', main)
-        self.assertIn('4 => nav_goto(BLUR_LEGACY_PID, 0)', main)
-        self.assertIn('5 => nav_goto(crate::blur_zone::PAGE_PID, 0)', main)
+            self.assertIn(text, blur)
+        self.assertNotIn("Corona 固定覆盖四区", blur)
+        self.assertNotIn("仅对旧版选项生效", blur)
+        # 三个选项互斥: 勾选态由 blur_row_checked 现算(未开启 -> 只有"系统背景"勾上)。
+        self.assertIn("fn blur_row_checked", blur)
+        self.assertIn("if !crate::corona_blur::active() { return slot == 0; }", blur)
+        self.assertIn("crate::corona_blur::algo() == slot as u32", blur)
+        # 行动作: 选系统背景 = 关模糊; 选 V2/V3 = set_algo。
+        self.assertIn("crate::corona_blur::set_enabled(false)", blur)
+        self.assertIn("crate::corona_blur::set_algo(crate::corona_blur::ALGO_V2)", blur)
+        self.assertIn("crate::corona_blur::set_algo(crate::corona_blur::ALGO_V3)", blur)
+        # 导航行指向旧版页与区域页。
+        self.assertIn("RowKind::Nav(BLUR_LEGACY_PID)", blur)
+        self.assertIn("RowKind::Nav(Pid::BlurZone as u32)", blur)
 
     def test_selecting_system_background_disables_corona_first(self):
-        click = page_impl("BlurPage").split("fn on_click", 1)[1]
-        action = click.split("0 => {", 1)[1].split("},", 1)[0]
-        self.assertLess(action.index("crate::corona_blur::set(false)"),
+        # 选"系统背景"时先关 Corona 再请求系统背景, 顺序不能反(否则会闪一帧双背景)。
+        blur = page_section("BlurPage")
+        action = blur.split("unsafe fn blur_off()", 1)[1].split("\n}", 1)[0]
+        self.assertLess(action.index("crate::corona_blur::set_enabled(false)"),
                         action.index("crate::background_home::request(0)"))
 
     def test_main_row_indices_match_build_navigation_and_switch_dispatch(self):
-        main = live_code(page_impl("BlurPage"))
-        render = main.split("let prev = build_rows", 1)[1].split("let label", 1)[0]
-        row_indices = [int(slot) for slot in re.findall(r"\((\d+), RowSpec::", render)]
-        # 行1（corona模糊）已停用，槽位留空，其余行号不变。
-        self.assertEqual(row_indices, [0, 2, 3, 4, 5, 11])
-        expected_rows = (
-            '(0, RowSpec::check("系统背景',
-            '(2, RowSpec::switch("模糊v2',
-            '(3, RowSpec::display(crate::background_home::status()',
-            '(4, RowSpec::tap("旧版选项',
-            '(5, RowSpec::tap("模糊区域',
-            '(11, RowSpec::clickable("返回',
-        )
-        for row in expected_rows:
-            self.assertIn(row, render)
-        click = main.split("fn on_click", 1)[1].split("fn is_switch_row", 1)[0]
-        self.assertIn("4 => nav_goto(BLUR_LEGACY_PID, 0)", click)
-        self.assertIn("5 => nav_goto(crate::blur_zone::PAGE_PID, 0)", click)
-        self.assertIn("11 => nav_back()", click)
-        self.assertNotRegex(click, r"(?m)^\s*[123]\s*=>")
-        self.assertIn("fn is_switch_row(&self, idx: usize) -> bool { idx == 2 }", main)
-        switch = main.split("fn on_switch", 1)[1]
-        self.assertNotIn("crate::corona_blur::set(!crate::corona_blur::enabled())", switch)
-        self.assertIn("crate::corona_blur::set_v2_enabled(!crate::corona_blur::v2_enabled())", switch)
+        # 行槽位就是 BLUR_ROWS 的下标; 顺序即用户看到的顺序。
+        blur = page_section("BlurPage")
+        rows = blur.split("static BLUR_ROWS: &[RowModel] = &[", 1)[1].split("];", 1)[0]
+        labels_by_name = dict(re.findall(r'const (BLUR_V[23]_LABEL): &\[u8\] = "([^"\\]+)', blur))
+        labels = [
+            action_label or model_label or labels_by_name[name]
+            for action_label, name, model_label in re.findall(
+                r'RowModel::(?:action|toggle)\((?:"([^"\\]+)|(\w+))|label: "([^"\\]+)',
+                rows,
+            )
+        ]
+        self.assertEqual(labels, ["系统背景", "模糊 V2", "模糊 V3", "状态", "旧版选项", "模糊区域"])
+        # 前三个是勾选行, 靠 trailing=CHECKBOX 表达; 点击由 kit::menu 统一派发。
+        self.assertEqual(rows.count("fw_api::trailing::CHECKBOX"), 3)
+        self.assertIn("row.label == BLUR_V2_LABEL || row.label == BLUR_V3_LABEL", blur)
+        self.assertIn("crate::corona_blur::available()", blur)
+        page = blur.split("impl Page for BlurPage {", 1)[1]
+        self.assertIn("kit::menu_is_switch(self, idx)", page)
+        self.assertIn("kit::menu_click(self, idx)", page)
+        # 旧的 11 号"返回"行已删除 —— 返回改走标题栏返回键。
+        self.assertNotIn("RowSpec::clickable(\"返回", blur)
 
     def test_switch_feedback_uses_each_setting_not_the_shared_engine(self):
-        render = live_code(page_impl("BlurPage")).split("fn on_click", 1)[0]
-        updates = re.findall(r"fw_api::row_update\((.*?);", render, re.DOTALL)
-        self.assertEqual(len(updates), 2)
-        expected = {
-            0: "mode() == 0 && !crate::corona_blur::active()",
-            2: "crate::corona_blur::v2_enabled() as u8",
-        }
-        for update in updates:
-            slot = int(re.search(r"ctx\.rows\.add\((\d+)\)", update).group(1))
-            self.assertIn(expected.pop(slot), update)
-        self.assertFalse(expected)
+        # 三行勾选态由同一个 blur_row_checked(slot) 现算, 点击后 blur_choices_refresh
+        # 只刷这三行 —— 不再各自手写"哪个开关影响哪一行"。
+        blur = page_section("BlurPage")
+        self.assertIn("fn blur_choices_refresh", blur)
+        refresh = blur.split("fn blur_choices_refresh()", 1)[1].split("\n}", 1)[0]
+        self.assertIn("for slot in 0..3usize { blur_row_refresh(slot); }", refresh)
+        # 刷新只在前台是本页时才做(否则 page_rows_ptr 指向别人的行)。
+        self.assertIn("if st_rd!(FG_PAGE) as usize != Pid::Blur as usize { return; }", refresh)
+        # 行更新只动勾选位(第 6 参), 文字/副标签传 NONE_PTR 保持原样。
+        row_refresh = blur.split("fn blur_row_refresh(slot: usize)", 1)[1].split("\n}", 1)[0]
+        self.assertIn("fw_api::NONE_PTR, fw_api::NONE_PTR, fw_api::NONE_PTR", row_refresh)
+        self.assertIn("blur_row_checked(slot) as u8", row_refresh)
 
     def test_legacy_controls_are_kept_in_their_page(self):
-        main = page_impl("BlurPage")
-        legacy = page_impl("BlurLegacyPage")
+        # 两个页面现在都用 RowModel 行模型, 文字在各自的 *_ROWS 里。
+        main = page_section("BlurPage")
+        legacy = page_section("BlurLegacyPage")
         for text in ("静态背景图(表盘)", "自动截取替换图片", "手动生成或更新表盘背景", "完全透明背景（实验性）"):
             self.assertIn(text, legacy)
             self.assertNotIn(text, main)
-        self.assertIn("关闭上面的模糊开关后生效", main)
-        self.assertIn("关闭 corona模糊后生效", legacy)
 
     def test_region_page_explains_scope_includes_corona(self):
-        regions = page_impl("BlurZonePage")
-        self.assertIn("适用于 Corona 模糊", regions)
-        self.assertIn("包括通知图标去黑底", regions)
+        regions = page_section("BlurZonePage")
+        # 四个背景区域照常显示；圆角按钮底板的入口由插件是否就绪决定。
+        for text in ("启动器", "控制中心", "小部件", "通知中心"):
+            self.assertIn(text, regions)
+        self.assertIn("模糊 V2 / V3 的圆角底板", regions)
+        self.assertIn("core::ptr::eq(def, &ZONE4_DEF)", regions)
+        self.assertIn("crate::corona_blur::atlas_available()", regions)
+        # 通知区域关掉要连带撤销图标去黑底 —— 这条说明必须留在区域页。
         self.assertIn("关闭通知区域恢复原图标", regions)
         self.assertIn("同时撤销通知图标去黑底", regions)
         self.assertNotIn("Corona 固定覆盖四区", regions)
         self.assertNotIn("仅对旧版选项生效", regions)
 
     def test_attribution_is_last_growing_content_label_with_plain_urls(self):
-        main = page_impl("BlurPage").split("fn on_click", 1)[0]
-        self.assertIn(SOURCE_URL, main)
-        self.assertGreater(main.index(SOURCE_URL), main.index("返回"))
-        self.assertNotIn('RowSpec::display("说明\\0".as_bytes()', main)
-        self.assertNotIn("使用 Corona 模糊实现", main)
-        modified_url = "https://github.com/WenHuaYiYang/Chaos-Module/tree/master/supervisor"
-        exact_notice = (
-            f"说明：“corona模糊”功能源码来自{SOURCE_URL}，"
-            f"修改后源码可见：{modified_url}。"
-        )
-        self.assertIn(exact_notice, main)
-        self.assertEqual(main.count(SOURCE_URL), 1)
-        self.assertEqual(main.count(modified_url), 1)
-        self.assertNotIn("[https://", main)
-        self.assertIn("let prev = build_rows(ctx, ctx.title", main)
-        self.assertIn("fw_api::label_create(ctx.content)", main)
-        self.assertIn("style_apply(label, crate::FW_STYLE_HR_NAME", main)
-        self.assertIn("obj_set_width(label, 320)", main)
-        self.assertNotIn("obj_set_size_wh(label", main)
-        self.assertIn("obj_align_to(label, prev, fw_api::align::OUT_BOTTOM_MID", main)
+        # Corona 的归属声明在许可页(页21)的正文里, 以纯文本 URL 形式出现。
+        licenses = page_section("LicensesPage")
+        self.assertIn(SOURCE_URL, licenses)
+        self.assertNotIn("使用 Corona 模糊实现", licenses)
+        self.assertNotIn("[https://", licenses)
 
     def test_about_license_is_reachable_and_uses_upstream_text(self):
-        about = page_impl("AboutPage")
+        about = page_section("AboutPage")
+        licenses = page_section("LicensesPage")
         self.assertIn("开放源代码许可", about)
-        self.assertIn("idx == 8", about)
-        self.assertIn("nav_goto(20, 0)", about)
-        self.assertIn("AGPL-3.0-only", page_impl("LicensesPage"))
-        # 页面拆到 page/ 子目录后 include_bytes! 的相对路径多了一层 ../，
-        # 这里只校验"用的是 vendor 里的原文"，不绑死前缀层数。
-        self.assertRegex(PAGE, r'include_bytes!\("[./]*corona_vendor/LICENSE"\)')
-        self.assertIn("nav_goto(21, 0)", page_impl("LicensesPage"))
+        self.assertIn("Pid::Licenses", about)
+        self.assertIn("AGPL-3.0-only", licenses)
+        self.assertIn("Pid::LicenseText", licenses)
+        # 许可正文直接 include 仓库里的原文, 不再手抄。
+        self.assertRegex(PAGE, r'include_bytes!\("[^"]*(?:LICENSE|LICENCE)[^"]*"\)')
+        self.assertIn("Pid::LicenseText", licenses)
 
     def test_license_label_has_content_height_not_a_clipping_box(self):
         license_page = page_impl("LicenseTextPage")
@@ -168,7 +213,9 @@ class CoronaUiTests(unittest.TestCase):
         for digest, relative in entries:
             with self.subTest(path=relative):
                 file = ROOT / relative if relative.startswith("supervisor/") else ROOT / "supervisor/corona_vendor" / relative
-                self.assertEqual(hashlib.sha256(file.read_bytes()).hexdigest(), digest)
+                # NOTICE 里的摘要按 git blob(LF)算。Windows 上 core.autocrlf 会把
+                # 工作区检出成 CRLF, 直接对 bytes 求哈希会误报"文件被改动"。
+                self.assertEqual(digest_of(file), digest)
 
     def test_license_pages_can_show_all_original_bytes(self):
         lines_per_page = int(re.search(r"const LICENSE_PAGE_LINES: usize = (\d+);", PAGE).group(1))

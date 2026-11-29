@@ -108,6 +108,45 @@ pub(crate) unsafe fn refresh() -> *const u8 {
     let (app, page) = fw_api::top_page_ids();
     w.s(b"top ").n(app).c(b':').n(page).c(b'\n');
     w.s(b"pages ").n(crate::state::PAGE_COUNT as u32).c(b'\n');
+    // ---- 插件 ----
+    // 只在"真的装了插件"时打这一行: 诊断页是被人主动打开的, 不在热路径上,
+    // 但空表时多一行无用输出也没有意义。
+    let pn = crate::plugin_host::count();
+    // 装载失败原因: 没装成的时候最需要看的就是这个 —— 早先这些错误被
+    // `let _ = load(...)` 吞掉, 用户在手机上只看到"装完了但没出现"。
+    {
+        let mut i = 0usize;
+        let mut any = false;
+        while i < crate::plugin_host::PLUGIN_MAX {
+            let e = crate::plugin_loader::last_error(i);
+            if e != 0 {
+                if !any { w.s(b"-- plugin load errors --").c(b'\n'); any = true; }
+                w.s(b"  slot ").n(i as u32).s(b" err ").n(e as u32).c(b'\n');
+            }
+            i += 1;
+        }
+    }
+    if pn > 0 {
+        w.s(b"plugin n ").n(pn as u32).c(b'\n');
+        w.s(b"plugin free ").n(crate::plugin_host::arena_free_bytes() as u32).c(b'\n');
+        let mut i = 0usize;
+        while i < crate::plugin_host::PLUGIN_MAX {
+            if let Some(p) = crate::plugin_host::plugin(i) {
+                w.s(b"  slot ").n(i as u32).c(b' ');
+                let name = p.name_str();
+                let mut k = 0usize;
+                while k < name.len() {
+                    w.c(name[k]);
+                    k += 1;
+                }
+                w.s(b" g=").n(p.granted).c(b' ');
+                w.s(b"e=").n(p.events).c(b' ');
+                w.s(b"f=").n(p.fault as u32).c(b' ');
+                w.s(b"code=").n(p.code_len as u32).c(b'\n');
+            }
+            i += 1;
+        }
+    }
 
     // ---- 以后在这里继续追加 ----
 

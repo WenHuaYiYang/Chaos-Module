@@ -73,7 +73,7 @@ pub(crate) unsafe fn click(spec: &dyn CheckSpec, pid: u32, idx: usize) {
 /// 全列表勾选态原地刷新(选中态变了才写 —— row_update 每次都会失效重绘)。
 pub(crate) unsafe fn refresh_all(spec: &dyn CheckSpec, pid: u32) {
     let pid = pid as usize;
-    if pid > MAX_PID { return; }
+    if !page_known(pid) { return; }
     let rows = page_rows_ptr(pid);
     let mut i = 0usize;
     while i < spec.count() {

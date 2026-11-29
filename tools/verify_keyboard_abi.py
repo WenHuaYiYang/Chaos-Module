@@ -147,9 +147,9 @@ def main():
     args = parser.parse_args()
     data = args.image.read_bytes()
     local, scroll = verify_image(data)
-    verify_sources((ROOT / "supervisor/src/fw_api/fwaddr.rs").read_text(),
-                   (ROOT / "supervisor/src/fw_api/gfx.rs").read_text())
-    verify_alignment(data, (ROOT / "supervisor/src/fw_api/align.rs").read_text())
+    verify_sources((ROOT / "supervisor/src/fw_api/fwaddr.rs").read_text(encoding='utf-8'),
+                   (ROOT / "supervisor/src/fw_api/gfx.rs").read_text(encoding='utf-8'))
+    verify_alignment(data, (ROOT / "supervisor/src/fw_api/align.rs").read_text(encoding='utf-8'))
     print(f"PASS p67/3.101.043 image SHA-256: {SHA256}")
     print(f"PASS local style: stock thunk -> 0x{local:08X}; SRAM copy + 5 stock wrappers + caller")
     print(f"PASS scroll direction: stock thunk -> 0x{scroll:08X}; PSRAM copy + caller")

@@ -1,6 +1,6 @@
 #![allow(dead_code, static_mut_refs)]
 use std::{cell::RefCell, collections::BTreeMap};
-#[path = "../src/floating_ball.rs"]
+#[path = "../../plugins/floating_ball/feature.rs"]
 mod floating_ball;
 #[path = "floating_ball_fw.rs"]
 mod fw_api;

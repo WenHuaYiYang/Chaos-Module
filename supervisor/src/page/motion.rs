@@ -24,7 +24,7 @@ static mut MOT_STEP: usize = 0;
 
 unsafe fn apply(base: i32, off: i32) {
     let pid = st_rd!(MOT_PID) as usize;
-    if pid > MAX_PID { return; }
+    if !page_known(pid) { return; }
     let c = PAGES[pid].content;
     if c == 0 { return; }
     fw_api::obj_align(c, fw_api::align::TOP_MID, 0, base + off);
@@ -34,9 +34,9 @@ unsafe fn apply(base: i32, off: i32) {
 pub(crate) unsafe fn arm(pid: u32) {
     if !MOTION_ENABLED { return; }
     let pid = pid as usize;
-    if pid > MAX_PID { return; }
+    if !page_known(pid) { return; }
     if PAGES[pid].built == 0 || !page_is_live(pid) || !fw_api::screen_is_on() { return; }
-    let base = match PAGE_TABLE[pid].geometry() {
+    let base = match crate::ui::page_of(pid).geometry() {
         Geom::List => crate::ui::CONTENT_BASE_Y,
         Geom::FullBleed => 0,
     };
@@ -59,7 +59,7 @@ pub(crate) unsafe fn tick() {
     if st_rd!(MOT_PID) == 0xFFFF_FFFF { return; }
     let pid = st_rd!(MOT_PID) as usize;
     // 前台页 + 亮屏 + 对象树存活, 否则立即归零
-    if pid > MAX_PID
+    if !page_known(pid)
         || st_rd!(FG_PAGE) as usize != pid
         || PAGES[pid].built == 0
         || !page_is_live(pid)

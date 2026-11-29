@@ -58,7 +58,6 @@ pub const MAX_ROWS_PER_PAGE: usize = crate::state::MAX_ROWS_PER_PAGE;
 pub mod align;
 pub(crate) mod honeycomb;
 pub(crate) mod dynamic_icon;
-pub(crate) mod floating_ball;
 mod battery;
 pub(crate) use battery::battery_percent;
 mod navigation;

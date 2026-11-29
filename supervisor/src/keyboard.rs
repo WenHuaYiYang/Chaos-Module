@@ -944,7 +944,7 @@ unsafe extern "C" fn key_event(event: u32) {
             } else if password_mode() && safe_ptr(INPUT_LABEL) {
                 fw_api::label_set_text(INPUT_LABEL, "密码需8～31位字符\0".as_ptr());
             } else if COMPLETION == Completion::FileName as u32 && safe_ptr(INPUT_LABEL) {
-                fw_api::label_set_text(INPUT_LABEL, core::ptr::addr_of!(crate::file_manager::MESSAGE).cast());
+                fw_api::label_set_text(INPUT_LABEL, crate::file_manager::completion_message());
             }
             return;
         }

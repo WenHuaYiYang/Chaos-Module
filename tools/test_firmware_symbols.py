@@ -65,7 +65,7 @@ class ExtractionTests(unittest.TestCase):
     def test_tampered_header_is_not_accepted_by_the_build(self):
         self.seed()
         fw.write_extraction(self.root, self.path, self.ident)
-        (self.folder / 'firmware.h').write_text('#define WRONG 1')
+        (self.folder / 'firmware.h').write_text('#define WRONG 1', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, '改变或损坏'):
             fw.load_target(self.root, self.ident, require_build=False)
 
@@ -73,7 +73,7 @@ class ExtractionTests(unittest.TestCase):
         self.seed()
         fw.write_extraction(self.root, self.path, self.ident)
         header = self.folder / 'firmware.h'
-        header.write_text('#define WRONG 1')
+        header.write_text('#define WRONG 1', encoding='utf-8')
         manifest = fw.read_json(self.folder / 'manifest.json')
         manifest['files']['firmware.h'] = fw.digest(header)
         fw.write_json(self.folder / 'manifest.json', manifest)

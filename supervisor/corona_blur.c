@@ -12,6 +12,19 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#ifdef CHAOS_CORONA_PLUGIN_MEMORY
+#include "corona_plugin_memory.h"
+
+static struct chaos_blur_storage *chaos_blur_buffers;
+static unsigned chaos_blur_buffers_enabled;
+static struct chaos_cc_atlas_storage *chaos_cc_atlas;
+
+#define P67_BLUR_STORAGE_READY() chaos_blur_buffers_enabled
+#define P67_BLUR_PLANE (chaos_blur_buffers->plane)
+#define P67_BLUR_WORK (chaos_blur_buffers->work)
+#define P67_BLUR_OUTPUT_BUTTONS(index) (chaos_blur_buffers->published_buttons[index])
+#define CC_ATLAS_PIXELS (chaos_cc_atlas ? chaos_cc_atlas->pixels : NULL)
+#endif
 #include "syspatch_blur/chaos_filter.h"
 #define CHAOS_BLUR_V2_COLOR 1
 static int chaos_blur_configured_filter(uint16_t *src,uint16_t *tmp,unsigned w,unsigned h,
@@ -126,6 +139,9 @@ static void chaos_corona_launcher_position(void *event) {
  * machine, then all three panels and the control-center battery hooks. */
 static unsigned chaos_corona_enabled, chaos_corona_in_call, chaos_cc_buttons_requested;
 static int chaos_cc_buttons_demand(void) {
+#ifdef CHAOS_CORONA_PLUGIN_MEMORY
+    if(!chaos_blur_buffers_enabled || !chaos_cc_atlas) return 0;
+#endif
     return chaos_corona_enabled && chaos_v2_algorithm && chaos_cc_buttons_requested;
 }
 #define P67_BLUR_EXTRA_DEMAND() chaos_cc_buttons_demand()
@@ -153,6 +169,38 @@ static void cc_buttons_frame(void);
 #include "control_center_buttons.inc"
 #include "corona_display_rebind.inc"
 #include "corona_launcher_rebind.inc"
+
+#ifdef CHAOS_CORONA_PLUGIN_MEMORY
+/* The owner tick installs or pauses these modules between draw callbacks.
+ * Buffers remain resident until reboot, including any source being retired. */
+void chaos_corona_attach_blur(chaos_storage_module module) {
+    if(!module) {
+        chaos_blur_buffers_enabled=0;
+        return;
+    }
+    const struct chaos_storage_request request={CHAOS_BLUR_STORAGE_V1,sizeof(*chaos_blur_buffers)};
+    uint32_t address=module(&request,CHAOS_READ_STORAGE);
+    if(!address || (address&3u)) return;
+    chaos_blur_buffers=(struct chaos_blur_storage *)(uintptr_t)address;
+    chaos_v2_color_valid=0;
+    chaos_v2_previous_valid=0;
+    chaos_v2_cached_ready=0;
+    chaos_blur_buffers_enabled=1;
+}
+uint32_t chaos_corona_blur_available(void) {
+    return chaos_blur_buffers_enabled;
+}
+void chaos_corona_attach_atlas(chaos_storage_module module) {
+    const struct chaos_storage_request request={CHAOS_CC_ATLAS_STORAGE_V1,sizeof(*chaos_cc_atlas)};
+    uint32_t address=module?module(&request,CHAOS_READ_STORAGE):0;
+    if(address&3u) return;
+    chaos_cc_atlas=(struct chaos_cc_atlas_storage *)(uintptr_t)address;
+    cc_atlas_ready=0;
+}
+uint32_t chaos_corona_atlas_available(void) {
+    return chaos_cc_atlas!=NULL;
+}
+#endif
 
 uint32_t rh_platform_launcher_scroll_callback(void) {
     return (uint32_t)(uintptr_t)p67_scroll;

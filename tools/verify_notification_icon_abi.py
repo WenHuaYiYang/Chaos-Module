@@ -164,7 +164,7 @@ def verify_resource(data):
 
 
 def verify_sources():
-    assets = (ROOT / "supervisor/src/background_assets.rs").read_text()
+    assets = (ROOT / "supervisor/src/background_assets.rs").read_text(encoding='utf-8')
     require('b"/resource/app/notifications/no_message.bin\\0"' in assets,
             "legacy replacement resource path changed")
     require("load(EMPTY_PATH, 96, 96, true)" in assets, "legacy resource dimensions changed")
@@ -176,7 +176,7 @@ def verify_sources():
         ("gfx.rs", "event_user_data", 0x0C588311, "u32"),
         ("glass.rs", "background_image_set_source", 0x0C587FA1, None),
     ]:
-        source = (ROOT / "supervisor/src/fw_api" / filename).read_text()
+        source = (ROOT / "supervisor/src/fw_api" / filename).read_text(encoding='utf-8')
         body = re.search(rf'pub unsafe extern "C" fn {function}\([^}}]+?\n}}', source)
         require(body is not None, f"missing wrapper {function}")
         targets = re.findall(r"transmute\((0x[0-9a-fA-F_]+)usize\)", body[0])
@@ -185,7 +185,7 @@ def verify_sources():
         header = body[0].split("{", 1)[0]
         require((f"-> {return_type}" in header) if return_type else ("->" not in header),
                 f"wrong return type for {function}")
-    home = (ROOT / "supervisor/src/fw_api/home.rs").read_text().replace("_", "")
+    home = (ROOT / "supervisor/src/fw_api/home.rs").read_text(encoding='utf-8').replace("_", "")
     for literal in ["0x200D10C0", "0x200D1134", "0x00140001", "0x00140000",
                     "0x0C525AFD", "0x0C52613D"]:
         require(literal in home, f"notification page ABI constant changed: {literal}")

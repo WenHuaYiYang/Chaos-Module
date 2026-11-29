@@ -4,7 +4,17 @@ const TASK_NAME:&[u8]=b"chaos.ccn.nsh\0";
 const WORKER_NAME:&[u8]=b"chaos.ccn.nsh.worker\0";
 const OVERFLOW_PREFIX:&[u8]=b"\n[ChaosConnect NSH: dropped ";
 const ABANDON_ON_TIMEOUT:bool=false;
+#[cfg(target_arch = "arm")]
+const CHANNEL_INDEX: usize = 1;
 include!("remote_nsh_engine.rs");
+
+#[no_mangle]
+pub extern "C" fn chaos_connect_terminal_epoch() -> u32 {
+    #[cfg(target_arch = "arm")]
+    { crate::nsh_memory::epoch() }
+    #[cfg(not(target_arch = "arm"))]
+    { 0 }
+}
 
 #[no_mangle]
 pub extern "C" fn chaos_connect_terminal_start() -> i32 { start().err().unwrap_or(0) }

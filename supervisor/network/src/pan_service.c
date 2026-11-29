@@ -35,3 +35,20 @@ void chaos_pan_status(char *out, unsigned capacity)
 {
     pan_ip_status(out, capacity);
 }
+
+#ifdef CHAOS_PAN_PLUGIN
+int chaos_pan_quiescent(void)
+{
+    struct bt_probe_view bt;
+    struct network_view network;
+    struct chaos_httpd_view http;
+    struct pan_ip_info ip;
+    extern int chaos_pan_sdp_busy(void);
+    bt_probe_view(&bt);
+    network_service_view(&network);
+    chaos_httpd_snapshot(&http);
+    pan_ip_info(&ip);
+    return !bt.phase && !bt.cid && !network.enabled && !ip.ready &&
+           !http.enabled && !http.listening && !http.clients && !chaos_pan_sdp_busy();
+}
+#endif

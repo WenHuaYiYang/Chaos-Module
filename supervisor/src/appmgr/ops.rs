@@ -8,17 +8,17 @@ use super::*;
 pub(crate) unsafe fn click(e: usize) {
     if REQ_OP != 0 || REQ_BATCH != 0 || APP_LOADED == 0 || e >= APP_N { return; }
     if write_blocked() { return; }
-    if read_volatile((core::ptr::addr_of!(E_LOCK) as *const u8).add(e)) != 0 {
+    if read_volatile((core::ptr::addr_of!((*storage()).e_lock) as *const u8).add(e)) != 0 {
         wmsg("该应用已锁定\0"); return;
     }
-    let src = read_volatile((core::ptr::addr_of!(E_SRC) as *const u8).add(e));
+    let src = read_volatile((core::ptr::addr_of!((*storage()).e_src) as *const u8).add(e));
     // 拷贝身份与显示名(操作与结果提示都用它)
     let mut k = 0usize;
-    let pp = core::ptr::addr_of!(E_PKG) as *const u8;
+    let pp = core::ptr::addr_of!((*storage()).e_pkg) as *const u8;
     while k < 43 { let c = read_volatile(pp.add(e * 44 + k)); write_volatile(REQ_PKG.as_mut_ptr().add(k), c); if c == 0 { break; } k += 1; }
     write_volatile(REQ_PKG.as_mut_ptr().add(43), 0);
     k = 0;
-    let np = core::ptr::addr_of!(E_NAME) as *const u8;
+    let np = core::ptr::addr_of!((*storage()).e_name) as *const u8;
     while k < 31 { let c = read_volatile(np.add(e * 32 + k)); write_volatile(REQ_NAME.as_mut_ptr().add(k), c); if c == 0 { break; } k += 1; }
     write_volatile(REQ_NAME.as_mut_ptr().add(31), 0);
     REQ_OP = if src == 0 { 1 } else { 2 };
@@ -124,8 +124,8 @@ pub(crate) unsafe fn do_batch() {
     let hide = REQ_BATCH == 1;
     // 一拍只做一个: 每次 op 都要整文件解析/序列化/写盘, 40 个连做会长期占用 UI 线程。
     while BATCH_CURSOR < BATCH_N {
-        let bp = (core::ptr::addr_of!(BATCH_PKG) as *const u8).add(BATCH_CURSOR * 44);
-        if read_volatile((core::ptr::addr_of!(BATCH_LOCK) as *const u8).add(BATCH_CURSOR)) != 0 {
+        let bp = (core::ptr::addr_of!((*storage()).batch_pkg) as *const u8).add(BATCH_CURSOR * 44);
+        if read_volatile((core::ptr::addr_of!((*storage()).batch_lock) as *const u8).add(BATCH_CURSOR)) != 0 {
             BATCH_CURSOR += 1; continue;   // 锁定的应用批量不碰(与单点同一语义)
         }
         let ok = if hide { op_hide_pkg(bp) } else { op_show_pkg(bp) };
@@ -179,7 +179,7 @@ pub(crate) unsafe fn bad(p: usize) -> u8 {
     PARSE_BAD = 1;
     PARSE_AT = p as u32;
     PARSE_LEN = REG_N as u32;
-    PARSE_C = if p < REG_N { read_volatile(REG_BUF.as_ptr().add(p)) } else { 0 };
+    PARSE_C = if p < REG_N { read_volatile((*storage()).reg_buf.as_ptr().add(p)) } else { 0 };
     2
 }
 

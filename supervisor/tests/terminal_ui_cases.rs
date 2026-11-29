@@ -3,7 +3,7 @@ use crate::page::Page;
 
 unsafe fn setup() {
     crate::reset();
-    MODEL = model::Model::new();
+    HOST_TRANSCRIPT.model = model::Model::new();
     OLDER_LINES = 0;
     LOCAL_ERROR = 0;
     forget_ui();
@@ -174,7 +174,7 @@ fn partial_widget_creation_failure_never_uses_zero_handles_on_tick() {
     let _g = crate::TEST_LOCK.lock().unwrap();
     unsafe {
         for fail_at in 1..=18 {
-            crate::reset(); MODEL = model::Model::new(); forget_ui();
+            crate::reset(); HOST_TRANSCRIPT.model = model::Model::new(); forget_ui();
             crate::with(|m| m.fail_at = Some(fail_at));
             let _ = PAGE.render(&PageCtx { content: 1, title: 2, rows: core::ptr::null_mut() });
             PAGE.tick();

@@ -20,6 +20,8 @@ pub extern "C" fn chaos_blur_select_algorithm(_:u32)->i32 {0}
 pub extern "C" fn chaos_blur_control_buttons_set(_:u32) {}
 #[no_mangle]
 pub extern "C" fn chaos_corona_set_scene(_:u32) {}
+#[no_mangle]
+pub extern "C" fn chaos_corona_blur_available()->u32 {1}
 mod blur_params {pub unsafe fn apply(){}}
 mod cc_buttons_config { pub unsafe fn enabled() -> bool { true } }
 

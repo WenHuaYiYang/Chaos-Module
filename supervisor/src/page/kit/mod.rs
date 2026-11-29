@@ -9,4 +9,4 @@ pub(crate) mod confirm;
 pub(crate) mod feedback;
 
 pub(crate) use row::{RowKind, RowModel, RowSub, ToggleDef};
-pub(crate) use menu::{menu_click, menu_is_switch, menu_render, menu_switch, MenuSpec};
+pub(crate) use menu::{menu_click, menu_is_switch, menu_render, menu_slot_count, menu_switch, MenuSpec};

@@ -7,6 +7,8 @@ const TASK_NAME:&[u8]=b"chaos.web.nsh\0";
 const WORKER_NAME:&[u8]=b"chaos.web.nsh.worker\0";
 const OVERFLOW_PREFIX:&[u8]=b"\n[Web NSH: dropped ";
 const ABANDON_ON_TIMEOUT:bool=true;
+#[cfg(target_arch = "arm")]
+const CHANNEL_INDEX: usize = 2;
 include!("remote_nsh_engine.rs");
 
 #[no_mangle]

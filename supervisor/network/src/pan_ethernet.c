@@ -1,18 +1,23 @@
-#include "pan_ethernet.h"
+#include "pan_buffers.h"
 #include <string.h>
 /* Module-private lwIP transport, not a system net_driver_s or socket device.
  * Never pass a partial/guessed kernel net_driver_s to a firmware function. */
 extern int hal_bt_l2cap_send(const uint8_t *,uint16_t);
-struct packet {unsigned length;uint8_t data[PAN_ETH_FRAME_MAX];};
-struct ring {unsigned head,count;struct packet packets[PAN_ETH_QUEUE_SIZE];};
+#ifdef CHAOS_PAN_PLUGIN
+#define rx (chaos_pan_buffers()->rx)
+#define tx (chaos_pan_buffers()->tx)
+#define rx_work (chaos_pan_buffers()->rx_work)
+#define tx_work (chaos_pan_buffers()->tx_work)
+#define bnep_work (chaos_pan_buffers()->bnep_work)
+#else
 static struct ring rx,tx;
+static struct packet rx_work,tx_work;
+static uint8_t bnep_work[PAN_ETH_FRAME_MAX+1];
+#endif
 static struct pan_eth_backend backend;
 static void *native;
 static struct pan_eth_stats stats;
 static unsigned generation,rx_running,tx_running;
-/* Separate persistent scratch buffers avoid adding 1.5KB to native task stacks. */
-static struct packet rx_work,tx_work;
-static uint8_t bnep_work[PAN_ETH_FRAME_MAX+1];
 static unsigned lock(void)
 {unsigned p;__asm__ volatile("mrs %0, primask\ncpsid i":"=r"(p)::"memory");return p;}
 static void unlock(unsigned p)
@@ -27,6 +32,9 @@ static void name_for(char *name,unsigned n)
 }
 int pan_eth_start(const struct pan_eth_backend *ops,const uint8_t mac[6],const uint8_t remote[6])
 {
+#ifdef CHAOS_PAN_PLUGIN
+    if(!chaos_pan_buffers())return -38;
+#endif
     if(!ops || !ops->create || !ops->find || !ops->link || !ops->input || !ops->destroy)return -38;
     if(!mac || !remote || !valid_mac(mac) || !valid_mac(remote))return -22;
     unsigned p=lock();unsigned busy=stats.active || rx_running || tx_running;unlock(p);
@@ -127,4 +135,4 @@ done:
     p=lock();tx_running=0;unlock(p);
 }
 void pan_eth_snapshot(struct pan_eth_stats *out)
-{if(out){unsigned p=lock();*out=stats;out->rx_pending=rx.count;out->tx_pending=tx.count;unlock(p);}}
+{if(out){unsigned p=lock();*out=stats;out->rx_pending=stats.active?rx.count:0;out->tx_pending=stats.active?tx.count:0;unlock(p);}}

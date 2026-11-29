@@ -2,7 +2,7 @@
 """Exercise the production private codec and VFS engine; throughput here is not Bluetooth evidence."""
 from pathlib import Path
 import ctypes as C
-import os,random,struct,subprocess,tempfile,unittest,zlib
+import os,random,shutil,struct,subprocess,tempfile,unittest,zlib
 ROOT=Path(__file__).resolve().parents[1]
 CHUNK=2048
 
@@ -16,14 +16,24 @@ def path(s):
 class ConnectTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        windows=os.name=='nt'
+        compiler=shutil.which('gcc' if windows else 'clang')
+        if not compiler:
+            raise unittest.SkipTest('This harness requires MinGW GCC on Windows or clang on POSIX')
         cls.work=tempfile.TemporaryDirectory(prefix='chaos-connect-');cls.root=Path(cls.work.name)
-        lib=cls.root/'connect.so'
-        subprocess.run(['clang','-std=c11','-D_DEFAULT_SOURCE','-shared','-fPIC','-O2','-Wall','-Wextra','-Werror','-I'+str(ROOT/'supervisor/bridge'),str(ROOT/'supervisor/tests/chaos_connect_host.c'),str(ROOT/'supervisor/bridge/chaos_connect.c'),str(ROOT/'supervisor/bridge/chaos_files.c'),'-o',str(lib)],check=True)
+        lib=cls.root/('connect.dll' if windows else 'connect.so')
+        platform_flags=['-Wl,--export-all-symbols','-Wno-misleading-indentation','-Wno-stringop-overflow'] if windows else ['-fPIC']
+        subprocess.run([compiler,'-std=c11','-D_DEFAULT_SOURCE','-shared',*platform_flags,'-O2','-Wall','-Wextra','-Werror','-I'+str(ROOT/'supervisor/bridge'),str(ROOT/'supervisor/tests/chaos_connect_host.c'),str(ROOT/'supervisor/bridge/chaos_connect.c'),str(ROOT/'supervisor/bridge/chaos_files.c'),'-o',str(lib)],check=True)
         cls.c=C.CDLL(str(lib));cls.c.cc_crc32.argtypes=[C.c_uint32,C.c_void_p,C.c_uint32];cls.c.cc_crc32.restype=C.c_uint32
-        os.environ['CHAOS_CONNECT_TEST_ROOT']=str(cls.root)
+        cls.c.cc_test_root.argtypes=[C.c_char_p];cls.c.cc_test_root.restype=None
+        cls.c.cc_test_root(os.fsencode(cls.root))
         (cls.root/'data').mkdir();(cls.root/'resource').mkdir()
     @classmethod
-    def tearDownClass(cls):cls.c.cc_files_reset();cls.work.cleanup()
+    def tearDownClass(cls):
+        cls.c.cc_files_reset()
+        if os.name == 'nt':
+            C.windll.kernel32.FreeLibrary(C.c_void_p(cls.c._handle))
+        cls.work.cleanup()
     def setUp(self):
         self.c.cc_files_reset();self.c.cc_test_plugin(0,31);self.c.cc_test_service(1);self.c.cc_test_android(0,2,1);self.c.cc_test_fault(0,0);self.c.cc_test_policy(0);self.c.cc_test_time(100)
         self.request(1);self.c.cc_test_clear_logs()
@@ -86,7 +96,7 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(self.request(0x40,b'\x01')[0],0);self.assertEqual(self.open_write('/resource/test',1)[0],0)
         self.assertEqual(self.request(0x23)[0],0)
         self.assertEqual(self.open_write('/data/huge',32*1024*1024+1)[0],13)
-        self.assertEqual(self.request(4,path('/data/dir'))[0],0);(self.root/'data/dir/a').write_text('keep')
+        self.assertEqual(self.request(4,path('/data/dir'))[0],0);(self.root/'data/dir/a').write_text('keep', encoding='utf-8')
         self.assertEqual(self.request(6,path('/data/dir'))[0],8);self.assertTrue((self.root/'data/dir/a').exists())
         status,data=self.request(2,path('/data')+struct.pack('<IB',0,16));self.assertEqual(status,0);self.assertGreaterEqual(struct.unpack_from('<H',data)[0],1)
     def test_pb_namespace_and_frame_roundtrip(self):
@@ -98,7 +108,7 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(self.c.cc_pb_unwrap(b'\x08\x02\x10\x00',4,C.byref(ptr),C.byref(size),C.byref(pid)),0)
         for n in range(len(packet)):self.assertNotEqual(self.c.cc_pb_unwrap(packet,n,C.byref(ptr),C.byref(size),C.byref(pid)),1)
     def test_shared_c_rust_wire_vector(self):
-        expected_frame,expected_packet=[bytes.fromhex(line) for line in (ROOT/'docs/CHAOSCONNECT-V1.hex').read_text().splitlines()]
+        expected_frame,expected_packet=[bytes.fromhex(line) for line in (ROOT/'docs/CHAOSCONNECT-V1.hex').read_text(encoding='utf-8').splitlines()]
         self.assertEqual(expected_frame,frame(1,0x1234))
         out=C.create_string_buffer(4096)
         n=self.c.cc_pb_wrap(out,len(out),expected_frame,len(expected_frame),0x12341234)
@@ -386,6 +396,24 @@ class ConnectTests(unittest.TestCase):
         self.android(0,32);self.c.cc_test_service(0)
         self.assertEqual(self.request(0x50)[0],3)
         self.assertEqual(self.c.cc_test_terminal_counter(0),starts)
+
+    def test_terminal_plugin_removal_invalidates_the_lease_until_reenabled(self):
+        self.android(0,32)
+        status,opened=self.request(0x50);self.assertEqual(status,0)
+        token=struct.unpack_from('<I',opened)[0]
+        starts=self.c.cc_test_terminal_counter(0)
+        stops=self.c.cc_test_terminal_counter(1)
+        self.c.cc_test_terminal_plugin(0)
+        try:
+            self.assertEqual(self.request(0x52,struct.pack('<IH',token,32))[0],11)
+            self.assertEqual(self.c.cc_test_terminal_counter(1),stops+1)
+            self.assertEqual(self.request(0x50)[0],12)
+            self.assertEqual(self.c.cc_test_terminal_counter(0),starts)
+        finally:
+            self.c.cc_test_terminal_plugin(1)
+        status,reopened=self.request(0x50)
+        self.assertEqual(status,0)
+        self.assertNotEqual(struct.unpack_from('<I',reopened)[0],token)
 
 
 class MemoryLogTests(unittest.TestCase):

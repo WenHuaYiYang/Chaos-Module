@@ -15,6 +15,27 @@ const CONTENT_PAD_BOTTOM: i32 = crate::page::theme::T::SAFE_BOTTOM;
 /// 列表页 content 的基准 y(动效归零/相对偏移都用它; 整页页面的基准是 0)。
 pub(crate) const CONTENT_BASE_Y: i32 = CONTENT_TOP;
 
+/// 页号 -> 页面实现。内置页走编译期静态表, 插件页走运行期适配器。
+///
+/// 之前所有调用点都直接写 PAGE_TABLE[pid], 加插件就得把每处都改一遍;
+/// 收成一个函数之后, 越界和插件页的判断只有这一处。
+pub(crate) unsafe fn page_of(pid: usize) -> &'static dyn Page {
+    if pid < PAGE_COUNT {
+        return PAGE_TABLE[pid];
+    }
+    let slot = pid - PAGE_COUNT;
+    if slot < crate::state::PLUGIN_PAGE_SLOTS {
+        return &crate::plugin_page::PAGES[slot];
+    }
+    // 越界一律退回主页, 调用方不需要再各自判一次。
+    PAGE_TABLE[0]
+}
+
+/// 该页号是否可寻址(内置页或插件槽位)。
+pub(crate) const fn page_known(pid: usize) -> bool {
+    pid < crate::state::TOTAL_PAGES
+}
+
 pub(crate) unsafe extern "C" fn chaos_on_signal() -> i32 {
     core::arch::asm!("nop");
     0
@@ -27,7 +48,7 @@ pub(crate) unsafe extern "C" fn chaos_on_create(_page: u32, _p1: u32, _p2: u32) 
     // 存该页 root/start_data, built=0 → on_resume 在新 root 上重建对象树
     if _page == 0 { return 0; }
     let pid = rd16((_page + 0x14) as *const u16) as usize;
-    if pid <= MAX_PID {
+    if page_known(pid) {
         // 旧对象树的句柄在这里统一作废, 且**只丢句柄不删对象**: 固件把新页交给我们时,
         // 上一个实例的对象树已经随旧页销毁了。反过来不能在 on_destroy 里清 —— 息屏时固件
         // 也会回调 on_destroy, 但对象树和页面都还在, 清了会让信息页的实时刷新永久停摆。
@@ -45,7 +66,7 @@ pub(crate) unsafe extern "C" fn chaos_on_create(_page: u32, _p1: u32, _p2: u32) 
         // 页5/页6 的确认框挂在**页根**上(状态机见 confirm_pop.rs), 新实例 = 旧根连同旧框已被
         // 固件销毁: 框句柄状态必须在这里归零, 否则后面的删除会打到复用同一块内存的新对象上。
         // 各页在 on_instance_reset 里作废自己挂在页根上的浮层状态与句柄缓存。
-        PAGE_TABLE[pid].on_instance_reset();
+        page_of(pid).on_instance_reset();
         st_wr!(HEAL_TRYS, 0);
     st_wr!(APP_FG, 1);   // 我们的应用在前台(逐对象补写那类跑批按这道门过滤)
 
@@ -63,7 +84,7 @@ pub(crate) unsafe fn page_rows_ptr(pid: usize) -> *mut u32 {
 //   非 0 = 对象树仍在, 可以安全写行/内容; 0 = 已经删干净, 什么都别碰(否则 UAF 崩)。
 // 这是固件自己维护的标志, 比我们缓存的句柄可靠 —— 退出应用时只有它会立刻反映出来。
 pub(crate) unsafe fn page_is_live(pid: usize) -> bool {
-    if pid > MAX_PID { return false; }
+    if !page_known(pid) { return false; }
     let dsc = PAGES[pid].desc;
     dsc != 0 && rd32((dsc + 0x30) as *const u32) != 0
 }
@@ -96,8 +117,8 @@ pub(crate) unsafe fn bright_fill_status() {
 
 // 行显隐(通过 trait 分发, 不写 if-else 长链)
 pub(crate) unsafe fn apply_row_visibility(pid: usize) {
-    if pid <= MAX_PID {
-        PAGE_TABLE[pid].apply_visibility();
+    if page_known(pid) {
+        page_of(pid).apply_visibility();
     }
 }
 
@@ -223,7 +244,7 @@ unsafe fn content_full_bleed(content: u32) {
 
 // 统一渲染: 需要重建时先删旧 content/title → content 三件套 → title → 页面专属控件挂 content
 pub(crate) unsafe fn render_page(pid: usize) -> i32 {
-    if pid > MAX_PID { return -1; }
+    if !page_known(pid) { return -1; }
     let root = PAGES[pid].root;
     if root == 0 { return -1; }
     // 重建式渲染: 先销毁上次的 content(行/label 是其子对象, 一并销毁) → 再走与首次
@@ -265,7 +286,7 @@ pub(crate) unsafe fn render_page(pid: usize) -> i32 {
         let ss: unsafe extern "C" fn(u32, i32, i32) -> u32 = fw_api::obj_set_size;
         let al: unsafe extern "C" fn(u32, u32, i32, i32) -> u32 = fw_api::obj_align;
         let pb: unsafe extern "C" fn(u32, i32, u32) -> u32 = fw_api::content_pad_bottom;
-        match PAGE_TABLE[pid].geometry() {
+        match page_of(pid).geometry() {
             Geom::List => {
                 ss(c, CONTENT_W, CONTENT_H);
                 al(c, fw_api::align::TOP_MID, 0, CONTENT_TOP);
@@ -282,7 +303,7 @@ pub(crate) unsafe fn render_page(pid: usize) -> i32 {
         let tcb: u32 = 0;
         let tud: u32 = 0;
         let tb = (core::ptr::addr_of_mut!(TITLE_TXT) as *mut u8).add(pid * 48);
-        let page_ref = PAGE_TABLE[pid];
+        let page_ref = page_of(pid);
         // 所有页(含页0)一律走 fill_title 写进本页标题缓冲。
         // 根因: 在这一行特判页0 直接给硬编码标题, 页面自己的 fill_title 就根本不被调用。
         page_ref.fill_title(tb);
@@ -334,10 +355,10 @@ pub(crate) unsafe fn nav_back() {
 pub(crate) unsafe fn chaos_row_dispatch(idx: usize, event: u32) -> u32 {
     if event == 0 { return 0; }
     let pid = st_rd!(FG_PAGE) as usize;
-    if pid > MAX_PID { return 0; }
+    if !page_known(pid) { return 0; }
     let gc: unsafe extern "C" fn(u32) -> u32 = fw_api::event_get_code;
     let code = gc(event);
-    let page_ref = PAGE_TABLE[pid];
+    let page_ref = page_of(pid);
     // switch 行只认 VALUE_CHANGED, 其余只认 CLICKED
     if page_ref.is_switch_row(idx) {
         if code != fw_api::ev::VALUE_CHANGED { return 0; }
@@ -383,14 +404,14 @@ pub(crate) unsafe extern "C" fn chaos_on_resume(page: u32) -> i32 {
     // 描述符可能不是本页的(唤醒时固件换了编码) → 解析不出就退回当前前台页, 保证仍能渲染
     let mut pid = if page == 0 { FG_PAGE as usize }
                   else { rd16((page + 0x14) as *const u16) as usize };
-    if pid > MAX_PID { pid = st_rd!(FG_PAGE) as usize; }
-    if pid > MAX_PID { return 0; }
+    if !page_known(pid) { pid = st_rd!(FG_PAGE) as usize; }
+    if !page_known(pid) { return 0; }
     st_wr!(FG_PAGE, pid as u32);
     st_wr!(APP_FG, 1); // on_pause clears it even when the next resume reuses the page
     shake_arm();   // 首次进入(UI线程)订阅摇一摇+建timer, 幂等
     // 进页动作交回页面自己(on_enter): 表盘页 8/9 重读清单、图标页 6 重读包清单、
     // 应用管理页 1 重读注册表、字体页 5 重读字体清单。框架只管渲染。
-    PAGE_TABLE[pid].on_enter();
+    page_of(pid).on_enter();
     // 返回值: 1 = 这次真重建过对象树 -> 武装进入微动效; 0 = 复用旧树(如息屏唤醒)不抖。
     if render_page(pid) == 1 {
         crate::page::motion::arm(pid as u32);
@@ -403,7 +424,7 @@ pub(crate) unsafe extern "C" fn chaos_on_pause() -> i32 {
     st_wr!(APP_FG, 0);
     crate::page::motion::reset();
     let pid = st_rd!(FG_PAGE) as usize;
-    if pid <= MAX_PID { PAGE_TABLE[pid].on_pause(); }
+    if page_known(pid) { page_of(pid).on_pause(); }
     // 息屏/退后台: 不做任何事。在这里置旗标让 on_resume 重建 lv_timer 是不行的 —— 实测
     // 定时器在息屏期间存活, 重建只会多出一个并发实例(见 watchface.rs shake_arm 注释)
     0
@@ -418,7 +439,7 @@ pub(crate) unsafe extern "C" fn chaos_on_destroy(_page: u32) -> i32 {
     // 页面自己的 on_screen_off 同理只清逻辑旗, 不碰树。
     crate::page::motion::reset();
     let pid = st_rd!(FG_PAGE) as usize;
-    if pid <= MAX_PID { PAGE_TABLE[pid].on_screen_off(); }
+    if page_known(pid) { page_of(pid).on_screen_off(); }
     0
 }
 
@@ -430,8 +451,8 @@ pub(crate) unsafe extern "C" fn chaos_on_ui_destroy(page: u32) -> i32 {
     // 这一步是"退出应用不崩"的关键: 定时器比页面活得久, 句柄不清零它就会往已释放的对象上写。
     if page == 0 { return 0; }
     let pid = rd16((page + 0x14) as *const u16) as usize;
-    if pid > MAX_PID { return 0; }
-    PAGE_TABLE[pid].on_tree_gone();
+    if !page_known(pid) { return 0; }
+    page_of(pid).on_tree_gone();
     PAGES[pid].desc = 0;
     PAGES[pid].root = 0;
     PAGES[pid].content = 0;

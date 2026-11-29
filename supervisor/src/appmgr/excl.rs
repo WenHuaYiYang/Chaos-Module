@@ -15,8 +15,8 @@ use super::*;
 /// 标记合并列表里的重复包名: 同一包名只保留第一次出现(可见优先, 因为先解析)。
 pub(crate) unsafe fn mark_dups() {
     DUP_N = 0;
-    let base = core::ptr::addr_of_mut!(E_DUP) as *mut u8;
-    let pkgs = core::ptr::addr_of!(E_PKG) as *const u8;
+    let base = core::ptr::addr_of_mut!((*storage()).e_dup) as *mut u8;
+    let pkgs = core::ptr::addr_of!((*storage()).e_pkg) as *const u8;
     let mut i = 0usize;
     while i < APP_N {
         let mut dup = 0u8;
@@ -35,7 +35,7 @@ pub(crate) unsafe fn build_view() {
     VIEW_N = 0;
     let mut i = 0usize;
     while i < APP_N && i < APP_MAX {
-        let du = read_volatile((core::ptr::addr_of!(E_DUP) as *const u8).add(i));
+        let du = read_volatile((core::ptr::addr_of!((*storage()).e_dup) as *const u8).add(i));
         let ex = if excl_index(pkg_ptr(i)) != usize::MAX { 1u8 } else { 0u8 };
         write_volatile((core::ptr::addr_of_mut!(E_EXCL) as *mut u8).add(i), ex);
         if du == 0 && VIEW_N < APP_MAX {
@@ -268,7 +268,7 @@ pub(crate) unsafe fn eset(s: &str) {
 pub(crate) unsafe fn request_excl(i: usize) {
     if REQ_EXCL != 0 || APP_LOADED == 0 || i >= APP_N { return; }
     let dst = core::ptr::addr_of_mut!(REQ_EXCL_PKG) as *mut u8;
-    let src = (core::ptr::addr_of!(E_PKG) as *const u8).add(i * PKG_CAP);
+    let src = (core::ptr::addr_of!((*storage()).e_pkg) as *const u8).add(i * PKG_CAP);
     let mut k = 0usize;
     while k < PKG_CAP { write_volatile(dst.add(k), read_volatile(src.add(k))); k += 1; }
     write_volatile(dst.add(PKG_CAP - 1), 0);
@@ -314,10 +314,10 @@ pub(crate) unsafe fn reload() {
     if APPLY_MODE != 0 {
         let mut i = 0usize;
         while i < APP_N {
-            if read_volatile((core::ptr::addr_of!(E_SRC) as *const u8).add(i)) == 0 {
-                let p = (core::ptr::addr_of!(E_PKG) as *const u8).add(i * 44);
+            if read_volatile((core::ptr::addr_of!((*storage()).e_src) as *const u8).add(i)) == 0 {
+                let p = (core::ptr::addr_of!((*storage()).e_pkg) as *const u8).add(i * 44);
                 if keep_has(p) && excl_index(p) == usize::MAX {
-                    write_volatile((core::ptr::addr_of_mut!(E_SRC) as *mut u8).add(i), 1);
+                    write_volatile((core::ptr::addr_of_mut!((*storage()).e_src) as *mut u8).add(i), 1);
                 }
             }
             i += 1;

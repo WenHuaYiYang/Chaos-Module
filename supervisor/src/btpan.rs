@@ -2,6 +2,8 @@
 use crate::page::kit::{RowKind, RowModel, RowSub};
 use crate::*;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+#[cfg(target_arch = "arm")]
+use core::sync::atomic::AtomicPtr;
 
 pub(crate) const PAGE_BTPAN_PID: u32 = 32;
 pub(crate) const PAGE_WEBSRV_PID: u32 = 33;
@@ -71,6 +73,8 @@ unsafe extern "C" {
     fn pan_ip_info(out: *mut IpInfo);
     fn chaos_pan_bt_poll();
     fn chaos_pan_net_poll(now_ms: u32);
+    #[cfg(target_arch = "arm")]
+    fn chaos_pan_quiescent() -> i32;
     fn chaos_net_set_credentials(user: *const u8, pass: *const u8) -> i32;
     fn chaos_web_credentials(user: *mut u8, ucap: u32, pass: *mut u8, pcap: u32) -> i32;
     fn chaos_httpd_set_enable(on: i32);
@@ -115,17 +119,37 @@ unsafe fn net_poll_interval(view: &NetworkView, http: &HttpView) -> u32 {
 unsafe extern "C" fn net_worker_entry(_argc: i32, _argv: *mut *mut u8) -> i32 {
     let mut last_bt = fw_api::network_monotonic_ms().wrapping_sub(250);
     loop {
+        #[cfg(target_arch = "arm")]
+        if !available() && !DRAINING.load(Ordering::Acquire) {
+            fw_api::nsh_usleep(NET_POLL_SLEEP_US);
+            continue;
+        }
         let now = fw_api::network_monotonic_ms();
         chaos_pan_net_poll(now);
         if now.wrapping_sub(last_bt) >= 250 { last_bt = now; chaos_pan_bt_poll(); }
         let mut view: NetworkView = core::mem::zeroed(); network_service_view(&mut view);
         let mut http: HttpView = core::mem::zeroed(); chaos_httpd_snapshot(&mut http);
+        #[cfg(target_arch = "arm")]
+        if !available() {
+            if chaos_pan_quiescent() != 0 { DRAINING.store(false, Ordering::Release); }
+            fw_api::nsh_usleep(NET_POLL_LINKED_BG_US);
+            continue;
+        }
         fw_api::nsh_usleep(net_poll_interval(&view, &http));
     }
 }
 /// Lazy resident worker. Services start disabled; default account chaos/chaos
 /// (RAM-only, cleared on reboot — 设置密码可覆盖, 5～31 位)。
 pub(crate) fn ensure_worker() {
+    #[cfg(target_arch = "arm")]
+    {
+        let Some(workspace) = PROVIDER.get() else { return; };
+        // lwIP's heap and BT callbacks keep this address for the current boot.
+        // Retiring the plugin stops the worker's I/O but keeps the allocation.
+        let network = unsafe { core::ptr::addr_of_mut!((*workspace.as_ptr()).network) };
+        let _ = NETWORK_MEMORY.compare_exchange(core::ptr::null_mut(), network,
+            Ordering::AcqRel, Ordering::Acquire);
+    }
     if WORKER_STARTED.swap(true, Ordering::AcqRel) { return; }
     // 只在"还没有凭据"时播种默认口令。原先每次启动 worker 都无条件写入,
     // nsh_spawn 失败重试时会把用户设过的密码悄悄改回 chaos/chaos, 并关掉已开的
@@ -145,27 +169,107 @@ unsafe fn snapshot() -> (NetworkView, IpInfo) {
     let mut v = core::mem::zeroed(); let mut ip = core::mem::zeroed();
     network_service_view(&mut v); pan_ip_info(&mut ip); (v, ip)
 }
-unsafe fn visible(pid: u32) -> bool { FG_PAGE == pid && PAGES[pid as usize].built != 0 && page_is_live(pid as usize) && fw_api::top_page_ids() == (APP_ID, pid) }
+unsafe fn visible(pid: u32) -> bool { available() && FG_PAGE == pid && PAGES[pid as usize].built != 0 && page_is_live(pid as usize) && fw_api::top_page_ids() == (APP_ID, pid) }
 unsafe fn interactive_row(pid: u32, slot: usize) -> bool {
     slot < ROW_CAP && visible(pid) && fw_api::screen_is_on() && PAGES[pid as usize].rows[slot] != 0
 }
 // Only LVGL owns these caches. Reset on render; ticks use live row handles.
-struct RowCache { main: [[u8; 64]; ROW_CAP], sub: [[u8; 128]; ROW_CAP], selected: [u8; ROW_CAP], handles: [u32; ROW_CAP], valid: [bool; ROW_CAP] }
-impl RowCache { const EMPTY: Self = Self { main: [[0;64];ROW_CAP], sub: [[0;128];ROW_CAP], selected: [0;ROW_CAP], handles: [0;ROW_CAP], valid: [false;ROW_CAP] }; }
-static mut PAN_CACHE: RowCache = RowCache::EMPTY;
-static mut WEB_CACHE: RowCache = RowCache::EMPTY;
-static mut INFO_CACHE: RowCache = RowCache::EMPTY;
-static mut DIAG_CACHE: RowCache = RowCache::EMPTY;
+#[repr(C)]
+struct RowCache { main: [[u8; 64]; PAN_ROWS], sub: [[u8; 128]; PAN_ROWS], selected: [u8; PAN_ROWS], handles: [u32; PAN_ROWS], valid: [bool; PAN_ROWS] }
+impl RowCache { const EMPTY: Self = Self { main: [[0;64];PAN_ROWS], sub: [[0;128];PAN_ROWS], selected: [0;PAN_ROWS], handles: [0;PAN_ROWS], valid: [false;PAN_ROWS] }; }
+#[repr(C)]
+struct UiState {
+    pan_cache: RowCache,
+    web_cache: RowCache,
+    info_cache: RowCache,
+    diag_cache: RowCache,
+    diag_text: [u8; 1024],
+    info_diag_text: [u8; 1024],
+}
+
+#[cfg(not(target_arch = "arm"))]
+static mut HOST_UI: UiState = unsafe { core::mem::zeroed() };
+
+#[cfg(target_arch = "arm")]
+#[repr(C, align(4))]
+struct NetworkStorage([u8; 58_384]);
+
+#[cfg(target_arch = "arm")]
+#[repr(C)]
+struct Workspace {
+    network: NetworkStorage,
+    ui: UiState,
+}
+
+#[cfg(target_arch = "arm")]
+const _: () = assert!(core::mem::size_of::<Workspace>() == 69_936);
+#[cfg(target_arch = "arm")]
+static PROVIDER: crate::plugin_workspace::Provider<Workspace> =
+    crate::plugin_workspace::Provider::new(b"bluetooth-pan", 0x5041_0001);
+#[cfg(target_arch = "arm")]
+static NETWORK_MEMORY: AtomicPtr<NetworkStorage> = AtomicPtr::new(core::ptr::null_mut());
+#[cfg(target_arch = "arm")]
+static DRAINING: AtomicBool = AtomicBool::new(false);
+
+// C workers use the pinned network region only; UI pages use the currently
+// attached provider. The regions are independent even when Bluetooth is busy.
+#[cfg(target_arch = "arm")]
+#[no_mangle]
+pub extern "C" fn chaos_pan_buffers() -> *mut u8 {
+    NETWORK_MEMORY.load(Ordering::Acquire).cast()
+}
+
+pub(crate) fn available() -> bool {
+    #[cfg(target_arch = "arm")]
+    { PROVIDER.get().is_some() }
+    #[cfg(not(target_arch = "arm"))]
+    { true }
+}
+
+unsafe fn ui_state() -> *mut UiState {
+    #[cfg(target_arch = "arm")]
+    {
+        let workspace = PROVIDER.get().expect("PAN UI must have an attached plugin");
+        core::ptr::addr_of_mut!((*workspace.as_ptr()).ui)
+    }
+    #[cfg(not(target_arch = "arm"))]
+    { core::ptr::addr_of_mut!(HOST_UI) }
+}
+
+#[cfg(target_arch = "arm")]
+pub(crate) unsafe fn sync_provider() {
+    let Some(old) = PROVIDER.sync() else { return; };
+    if old.is_some() && WORKER_STARTED.load(Ordering::Acquire) {
+        chaos_connect_pan_cancel();
+        chaos_httpd_set_enable(0);
+        chaos_pan_enable(0);
+        DRAINING.store(true, Ordering::Release);
+    }
+    PAN_TARGET = None;
+    SCAN_ATTEMPT = 0;
+    PAN_PREPARE_ERROR = 0;
+    WEB_HINT = b"\0";
+    for pid in [crate::page::Pid::Home as u32, crate::page::Pid::Exp as u32,
+        PAGE_BTPAN_PID, PAGE_WEBSRV_PID, PAGE_NETINFO_PID, PAGE_DIAG_PID] {
+        if page_is_live(pid as usize) { render_req(pid); }
+    }
+}
+
+#[cfg(target_arch = "arm")]
+unsafe fn unavailable(ctx: &PageCtx) -> PageResult {
+    crate::page::kit::section::note_label(ctx.content, ctx.title,
+        "请在同步器「官方插件」中安装或启用蓝牙 PAN。\0".as_bytes());
+    Ok(())
+}
+
 static mut DIAG_LABEL: u32 = 0;
 static mut DIAG_CONTENT: u32 = 0;
 static mut DIAG_ANCHOR: u32 = 0;
-static mut DIAG_TEXT: [u8; 1024] = [0; 1024];
 // The growing diagnostic label belongs to this content/last-row generation.
 // Never update it just because a stale numeric LVGL handle still looks valid.
 static mut INFO_DIAG_LABEL: u32 = 0;
 static mut INFO_DIAG_CONTENT: u32 = 0;
 static mut INFO_DIAG_ANCHOR: u32 = 0;
-static mut INFO_DIAG_TEXT: [u8; 1024] = [0; 1024];
 static mut UPDATING: bool = false;
 static mut SHOWN: [Option<(u32, [u8;6])>; DEV_SLOTS] = [None;DEV_SLOTS];
 static mut DEV_BUILT: usize = 0;      /* 当前已创建的设备行数(动态创建/删除) */
@@ -263,11 +367,11 @@ unsafe fn request_pan(on: bool, v: &NetworkView) {
     } else { PAN_TARGET = None; }
     // The native switch already moved before VALUE_CHANGED; cached old
     // text/state must not suppress correction after a rejected request.
-    PAN_CACHE.valid[0] = false;
+    (*ui_state()).pan_cache.valid[0] = false;
 }
 unsafe fn set_row(pid: u32, slot: usize, main: &[u8], sub: &[u8], selected: bool) {
-    if slot >= ROW_CAP { return; }
-    let cache = match pid { PAGE_BTPAN_PID => &mut *core::ptr::addr_of_mut!(PAN_CACHE), PAGE_WEBSRV_PID => &mut *core::ptr::addr_of_mut!(WEB_CACHE), PAGE_NETINFO_PID => &mut *core::ptr::addr_of_mut!(INFO_CACHE), PAGE_DIAG_PID => &mut *core::ptr::addr_of_mut!(DIAG_CACHE), _ => return };
+    if slot >= PAN_ROWS { return; }
+    let cache = match pid { PAGE_BTPAN_PID => &mut *core::ptr::addr_of_mut!((*ui_state()).pan_cache), PAGE_WEBSRV_PID => &mut *core::ptr::addr_of_mut!((*ui_state()).web_cache), PAGE_NETINFO_PID => &mut *core::ptr::addr_of_mut!((*ui_state()).info_cache), PAGE_DIAG_PID => &mut *core::ptr::addr_of_mut!((*ui_state()).diag_cache), _ => return };
     let a = label_bytes::<64>(main); let b = label_bytes::<128>(sub);
     let row = PAGES[pid as usize].rows[slot]; if row == 0 { return; }
     if cache.valid[slot] && cache.handles[slot] == row && cache.main[slot] == a && cache.sub[slot] == b && cache.selected[slot] == selected as u8 { return; }
@@ -343,7 +447,7 @@ unsafe fn delete_device_rows() {
         if row != 0 {
             fw_api::obj_delete(row);
             page.rows[slot] = 0;
-            PAN_CACHE.valid[slot] = false;
+            (*ui_state()).pan_cache.valid[slot] = false;
         }
     }
     DEV_BUILT = 0;
@@ -418,7 +522,10 @@ pub(crate) static PAGE_BTPAN_P: BtpanPage = BtpanPage;
 impl crate::page::Page for BtpanPage {
     fn fill_title(&self, buf: *mut u8) { unsafe { put_str(buf, "btpan联网\0".as_bytes()); } }
     fn render(&self, ctx: &PageCtx) -> PageResult { unsafe {
-        ensure_worker(); PAN_CACHE = RowCache::EMPTY; SHOWN = [None;DEV_SLOTS];
+        #[cfg(target_arch = "arm")]
+        if !available() { return unavailable(ctx); }
+
+        ensure_worker(); (*ui_state()).pan_cache = RowCache::EMPTY; SHOWN = [None;DEV_SLOTS];
         DEV_BUILT = 0; DEV_SIG = [[0;6];DEV_SLOTS]; let mut prev = ctx.title;
         for slot in 0..DEV_FIRST { let spec = if slot == 0 { RowSpec::switch("启用btpan\0".as_bytes()) } else if slot == 1 { RowSpec::display(b" \0", b" \0".as_ptr()) } else { RowSpec::tap(b" \0", b" \0".as_ptr()) };
             prev = build_row(ctx,prev,slot,&spec); if prev == 0 { return Err(PageError::RowFailed(slot)); } } refresh_pan(); Ok(())
@@ -445,7 +552,7 @@ impl crate::page::Page for BtpanPage {
             _ => {}
         } refresh_pan();
     } }
-    fn needs_tick(&self) -> bool { true }
+    fn needs_tick(&self) -> bool { available() }
     fn tick(&self) { unsafe { if visible(PAGE_BTPAN_PID) && fw_api::screen_is_on() { let (v,_) = snapshot(); scan_retry(&v); refresh_pan(); } } }
 }
 pub(crate) struct NetInfoPage;
@@ -483,11 +590,14 @@ unsafe fn refresh_diagnostics() {
     w.s("\nL2CAP事件：".as_bytes()).n(d.l2_event).s(" / 总数：".as_bytes()).n(d.l2_events);
     w.s("\n底层错误：".as_bytes());signed(&mut w,d.error);w.s(" / 阶段：".as_bytes()).n(d.error_stage);
     w.s("\nIPC非0表示通信失败；有效服务回复非0表示蓝牙服务拒绝。\0".as_bytes());w.end();
-    if INFO_DIAG_TEXT != text {INFO_DIAG_TEXT=text;fw_api::label_set_text(INFO_DIAG_LABEL,core::ptr::addr_of!(INFO_DIAG_TEXT).cast::<u8>());}
+    if (*ui_state()).info_diag_text != text {(*ui_state()).info_diag_text=text;fw_api::label_set_text(INFO_DIAG_LABEL,core::ptr::addr_of!((*ui_state()).info_diag_text).cast::<u8>());}
 }
 impl crate::page::Page for NetInfoPage {
     fn fill_title(&self,buf:*mut u8) { unsafe { put_str(buf,"连接信息\0".as_bytes()); } }
-    fn render(&self,ctx:&PageCtx)->PageResult { unsafe { INFO_CACHE = RowCache::EMPTY; INFO_DIAG_LABEL=0; INFO_DIAG_CONTENT=0; INFO_DIAG_ANCHOR=0; INFO_DIAG_TEXT=[0;1024]; let mut prev=ctx.title;
+    fn render(&self,ctx:&PageCtx)->PageResult { unsafe {
+        #[cfg(target_arch = "arm")]
+        if !available() { return unavailable(ctx); }
+        (*ui_state()).info_cache = RowCache::EMPTY; INFO_DIAG_LABEL=0; INFO_DIAG_CONTENT=0; INFO_DIAG_ANCHOR=0; (*ui_state()).info_diag_text=[0;1024]; let mut prev=ctx.title;
         for slot in 0..INFO_ROWS { prev=build_row(ctx,prev,slot,&RowSpec::display(b" \0",b" \0".as_ptr())); if prev==0 { return Err(PageError::RowFailed(slot)); } }
         let label=fw_api::label_create(ctx.content); if label==0 {return Err(PageError::RowFailed(INFO_ROWS));}
         fw_api::style_apply(label,FW_STYLE_HR_NAME,255,0);fw_api::obj_set_width(label,320);
@@ -495,7 +605,7 @@ impl crate::page::Page for NetInfoPage {
         INFO_DIAG_LABEL=label; INFO_DIAG_CONTENT=ctx.content; INFO_DIAG_ANCHOR=prev;
         refresh_info(); Ok(())
     } }
-    fn needs_tick(&self)->bool {true}
+    fn needs_tick(&self)->bool { available()}
     fn on_click(&self, _idx: usize) {}
     fn tick(&self) { unsafe { if visible(PAGE_NETINFO_PID) && fw_api::screen_is_on() { refresh_info(); } } }
 }
@@ -592,15 +702,18 @@ unsafe fn update_diag_log() {
     let size = bt_probe_event_text(scratch.as_mut_ptr(), scratch.len() as u32) as usize;
     if size + 1 > scratch.len() { return; }
     scratch[size] = 0;
-    if DIAG_TEXT[..=size] != scratch[..=size] {
-        DIAG_TEXT[..=size].copy_from_slice(&scratch[..=size]);
-        fw_api::label_set_text(DIAG_LABEL, core::ptr::addr_of!(DIAG_TEXT).cast::<u8>());
+    if (&(*ui_state()).diag_text)[..=size] != scratch[..=size] {
+        (&mut (*ui_state()).diag_text)[..=size].copy_from_slice(&scratch[..=size]);
+        fw_api::label_set_text(DIAG_LABEL, core::ptr::addr_of!((*ui_state()).diag_text).cast::<u8>());
     }
 }
 impl crate::page::Page for BtDiagPage {
     fn fill_title(&self, buf: *mut u8) { unsafe { put_str(buf, "蓝牙诊断\0".as_bytes()); } }
     fn render(&self, ctx: &PageCtx) -> PageResult { unsafe {
-        DIAG_CACHE = RowCache::EMPTY; DIAG_LABEL = 0; DIAG_CONTENT = 0; DIAG_ANCHOR = 0; DIAG_TEXT = [0; 1024];
+        #[cfg(target_arch = "arm")]
+        if !available() { return unavailable(ctx); }
+
+        (*ui_state()).diag_cache = RowCache::EMPTY; DIAG_LABEL = 0; DIAG_CONTENT = 0; DIAG_ANCHOR = 0; (*ui_state()).diag_text = [0; 1024];
         let mut prev = ctx.title;
         for slot in 0..DIAG_ROWS {
             prev = build_row(ctx, prev, slot, &RowSpec::display(b" \0", b" \0".as_ptr()));
@@ -612,13 +725,13 @@ impl crate::page::Page for BtDiagPage {
         DIAG_LABEL = label; DIAG_CONTENT = ctx.content; DIAG_ANCHOR = prev;
         refresh_diag(); Ok(())
     } }
-    fn needs_tick(&self) -> bool { true }
+    fn needs_tick(&self) -> bool { available() }
     fn on_click(&self, _idx: usize) {}
     fn tick(&self) { unsafe { if visible(PAGE_DIAG_PID) && fw_api::screen_is_on() { refresh_diag(); } } }
 }
 /// The shared keyboard calls this before returning. Credentials stay in RAM.
 pub(crate) unsafe fn save_web_password(password:*const u8)->bool {
-    if password.is_null() {return false;} let mut n=0;
+    if !available() || password.is_null() {return false;} let mut n=0;
     while n<=31 { let c=read_volatile(password.add(n)); if c==0 {break;} if !(0x20..=0x7e).contains(&c) {return false;} n+=1; }
     if !(5..=31).contains(&n) {return false;}
     let mut user=[0u8;32]; let mut previous=[0u8;65];
@@ -658,7 +771,10 @@ pub(crate) struct WebSrvPage;
 pub(crate) static PAGE_WEBSRV_P:WebSrvPage=WebSrvPage;
 impl crate::page::Page for WebSrvPage {
     fn fill_title(&self,buf:*mut u8) {unsafe{put_str(buf,"网页服务器\0".as_bytes());}}
-    fn render(&self,ctx:&PageCtx)->PageResult {unsafe{ ensure_worker();WEB_CACHE=RowCache::EMPTY;let mut prev=ctx.title;
+    fn render(&self,ctx:&PageCtx)->PageResult {unsafe{
+        #[cfg(target_arch = "arm")]
+        if !available() { return unavailable(ctx); }
+        ensure_worker();(*ui_state()).web_cache=RowCache::EMPTY;let mut prev=ctx.title;
         for slot in 0..WEB_ROWS { let spec=if slot==0 {RowSpec::switch("网页服务器\0".as_bytes())} else if slot==WEB_SET_PASSWORD || slot==WEB_BTPAN {RowSpec::tap(b" \0",b" \0".as_ptr())} else {RowSpec::display(b" \0",b" \0".as_ptr())}; prev=build_row(ctx,prev,slot,&spec);if prev==0{return Err(PageError::RowFailed(slot));} }
         let help=fw_api::label_create(ctx.content); if help!=0 {fw_api::style_apply(help,FW_STYLE_HR_NAME,255,0);fw_api::obj_set_width(help,320);fw_api::label_set_text(help,"先在手机开启蓝牙网络共享，再连接btpan。设置密码后开启服务器，在同一蓝牙网络访问上方地址。\n网页使用HTTP，请在可信设备间使用。密码重启后清除，离开页面继续运行。\0".as_ptr());fw_api::obj_align_to(help,prev,fw_api::align::OUT_BOTTOM_LEFT,0,8);}
         refresh_web();Ok(())
@@ -670,10 +786,10 @@ impl crate::page::Page for WebSrvPage {
             if chaos_web_credentials(user.as_mut_ptr(),32,pass.as_mut_ptr(),65)!=0 {WEB_HINT="请先设置5～31位密码\0".as_bytes();}
             else {ensure_worker(); if WORKER_STARTED.load(Ordering::Acquire) {chaos_httpd_set_enable(1);if chaos_httpd_enabled()==0 {WEB_HINT="启动请求未生效，请重试\0".as_bytes();}}}
         }
-        WEB_CACHE.valid[0]=false;refresh_web();
+        (*ui_state()).web_cache.valid[0]=false;refresh_web();
     }}
     fn on_click(&self,idx:usize) {unsafe{if UPDATING || !interactive_row(PAGE_WEBSRV_PID,idx) {return;} match idx {WEB_SET_PASSWORD=>crate::keyboard::open(core::ptr::null(),crate::keyboard::Completion::WebPassword),WEB_BTPAN=>nav_goto(PAGE_BTPAN_PID,0),_=>{}}}}
-    fn needs_tick(&self)->bool {true}
+    fn needs_tick(&self)->bool { available()}
     fn tick(&self) {unsafe{if visible(PAGE_WEBSRV_PID) && fw_api::screen_is_on(){refresh_web();}}}
 }
 
@@ -690,7 +806,9 @@ static EXP_ROWS: &[RowModel] = &[
 ];
 
 impl crate::page::kit::MenuSpec for ExpPage {
-    fn rows(&self) -> &'static [RowModel] { EXP_ROWS }
+    fn rows(&self) -> &'static [RowModel] {
+        if available() { EXP_ROWS } else { &[] }
+    }
 }
 
 impl crate::page::Page for ExpPage {

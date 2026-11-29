@@ -38,7 +38,7 @@ fn tone_color(tone: u8) -> u32 {
 pub(crate) unsafe fn show(pid: u32, text: &[u8], tone: u8, ticks: u32) {
     if st_rd!(FG_PAGE) != pid { return; }
     let pid = pid as usize;
-    if pid > MAX_PID || PAGES[pid].built == 0 { return; }
+    if !page_known(pid) || PAGES[pid].built == 0 { return; }
     // 文案截断到 63 字节 + NUL
     let mut buf: [u8; MSG_CAP] = [0; MSG_CAP];
     let n = text.len().min(MSG_CAP - 1);

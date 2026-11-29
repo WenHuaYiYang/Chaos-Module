@@ -155,6 +155,7 @@ static int ccf_protected(const char *path)
     if (ccf_under(path, "/dev")) return 1;
     if (ccf_under(path, "/proc")) return 1;
     if (ccf_under(path, "/sys")) return 1;
+    if (ccf_under(path, "/data/.chaos-native-live.ko")) return 1;
     return 0;
 }
 
@@ -277,6 +278,7 @@ static const char *audit_action(uint8_t op){
  case CCF_OP_WRITE:return "写入文件数据";case CCF_OP_COMMIT:return "校验并提交文件";
  case CCF_OP_ABORT:return "取消写入/清理临时文件";case CCF_OP_PING:return "连接检查";
  case 0x50:return "启动NSH终端";case 0x51:return "NSH输入";case 0x52:return "读取NSH输出";case 0x53:return "关闭NSH终端";
+ case 0x67:return "读取原生插件列表";case 0x68:return "更新原生插件";case 0x69:return "查询原生插件加载";
  case 0x31:return "链路回显测速";case CCF_OP_SET_DEV:return "设置开发者模式";
  case CCF_OP_GET_DEV:return "查询开发者模式";case 0x42:return "查询客户端权限";case 0x43:return "结束客户端会话";default:return "未知请求";}
 }
@@ -340,6 +342,7 @@ static void ccf_discard_write(void){
 }
 #include "chaos_terminal.inc"
 #include "chaos_package.inc"
+#include "chaos_native_plugins.inc"
 void cc_files_reset(void){
  ccf_terminal_stop();ccp_reset();
  if(g_read_fd>=0){audit_used=0;audit_text("会话结束/重置：关闭读取文件");audit_path(g_read_target);chaos_connect_log(audit_context);}
@@ -436,10 +439,11 @@ static void ccf_handle_hello(uint16_t req)
     uint32_t n = 0;
     out[n++] = CCF_PROTO_VERSION;
     ccf_put_u16(&out[n], g_chunk); n += 2u;
-    out[n++] = (uint8_t)(CCF_FLAG_DEV_MODE | CCF_FLAG_RMDIR | 4u | 8u | (android_client?16u:0u) | 32u); /* status/authorization support */
+    out[n++] = (uint8_t)(CCF_FLAG_DEV_MODE | CCF_FLAG_RMDIR | 4u | 8u | (android_client?208u:0u) | 32u); /* Android carrier, native management and live load */
     out[n++] = g_dev_mode;
     ccf_put_u16(&out[n], (uint16_t)CCF_MAX_PATH); n += 2u;
     ccf_put_u32(&out[n], CC_WINDOW); n += 4u;
+    if (android_client) out[n++] = 3u; /* Supports P2 official font hot replacement. */
     ccf_send(CCF_OP_HELLO, req, CCF_ST_OK, out, n);
 }
 
@@ -964,7 +968,15 @@ void cc_files_dispatch(const struct cc_frame *frame)
      if(!chaos_bridge_enabled() || !access_granted || client_policy()==CCF_POLICY_DENY || (mask&need)!=need){ccf_send(op,req,CCF_ST_ACCESS,0,0);return;}
     }
     if(op>=0x50&&op<=0x53&&!android_client){ccf_send(op,req,CCF_ST_UNSUPPORTED,0,0);return;}
-    if(op>=0x60&&op<=0x66){ccp_dispatch(op,req,p,plen);return;}
+    if(op==NATIVE_LIST_OP || op==NATIVE_CHANGE_OP || op==NATIVE_STATUS_OP) { native_dispatch(op,req,p,plen); return; }
+    if(op>=0x60&&op<=0x66){
+     if(!native_lock()){ccf_send(op,req,CCF_ST_BUSY,0,0);return;}
+     if(op==0x60 && plen && p[0]==3u && (pack_state==0 || pack_state==3 || pack_state==4 || pack_state>=6)
+        && android_client && ccf_client_allowed(0) && chaos_connect_install_policy()!=1) native_recover();
+     ccp_dispatch(op,req,p,plen);
+     native_unlock();
+     return;
+    }
     switch (op) {
     case 0x50:case 0x51:case 0x52:case 0x53:ccf_terminal_dispatch(op,req,p,plen);break;
     case 0x42: {

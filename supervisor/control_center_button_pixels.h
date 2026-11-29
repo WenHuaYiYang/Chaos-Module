@@ -4,8 +4,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "blur_color.h"
-#define CC_ATLAS_W 168u
-#define CC_ATLAS_H 240u
+#include "corona_plugin_memory.h"
+#define CC_ATLAS_W CHAOS_CC_ATLAS_W
+#define CC_ATLAS_H CHAOS_CC_ATLAS_H
 struct cc_pixels { const unsigned char *data; unsigned width,height,stride,size; };
 static unsigned cc_corner_alpha(unsigned x,unsigned y,unsigned w,unsigned h,unsigned r) {
     if(!r || (x>=r && x<w-r) || (y>=r && y<h-r)) return 255u;

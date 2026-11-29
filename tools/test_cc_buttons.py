@@ -12,10 +12,10 @@ with tempfile.TemporaryDirectory(prefix='chaos-cc-buttons-') as folder:
                         '-fsanitize=address,undefined','-O1',str(ROOT/f'supervisor/tests/{name}.c'),
                         '-o',str(binary)],check=True)
         subprocess.run([str(binary)],check=True)
-    source=(ROOT/'supervisor/control_center_buttons.inc').read_text()
+    source=(ROOT/'supervisor/control_center_buttons.inc').read_text(encoding='utf-8')
     start=source.index('static void cc_submit(')
     end=source.index('\n}\n',start)+3
-    included=Path(folder)/'submit.c';included.write_text(source[start:end])
+    included=Path(folder)/'submit.c';included.write_text(source[start:end], encoding='utf-8')
     binary=Path(folder)/'submit'
     subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined',f'-DCHAOS_CC_SUBMIT_SOURCE="{included}"',

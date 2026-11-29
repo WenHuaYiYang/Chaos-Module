@@ -88,6 +88,12 @@ pub(crate) enum Pid {
     FloatingBallSize = 59,
     FloatingBallAction = 60,
     GyroPointer = 61,
+    /// 插件分页列表页（设置页里「更多插件…」的落点）。
+    ///
+    /// 为什么必须是一个**内置页**而不是复用插件页槽位：插件页槽位（62..93）
+    /// 属于插件自己的页面，而这一页是宿主提供的"插件索引"，两者生命周期不同
+    /// （插件卸载后这一页仍然要能打开、能显示剩余插件）。
+    PluginList = 62,
 }
 
 /// 注册表: 一行 = (Pid 变体, 页名 static, 页实例)。行序就是页号, 顺序不许变。
@@ -194,4 +200,5 @@ pages! {
     FloatingBallSize = 59, PAGE_FLOATING_BALL_SIZE, super::floating_ball::SIZE;
     FloatingBallAction = 60, PAGE_FLOATING_BALL_ACTION, super::floating_ball::ACTION;
     GyroPointer = 61, PAGE_GYRO_POINTER, super::gyro_pointer::PAGE;
+    PluginList = 62, PAGE_PLUGIN_LIST, super::plugin_list::PAGE;
 }

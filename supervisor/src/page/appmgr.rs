@@ -3,6 +3,12 @@
 use crate::page::*;
 use crate::page::Page;
 
+unsafe fn unavailable(ctx: &PageCtx) -> PageResult {
+    kit::section::note_label(ctx.content, ctx.title,
+        "请在同步器「官方插件」中安装或启用应用管理。\0".as_bytes());
+    Ok(())
+}
+
 static mut P_EXCL_LB: [u32; crate::appmgr::APP_MAX] = [0; crate::appmgr::APP_MAX];
 static mut P_STATE_LB: [u32; crate::appmgr::APP_MAX] = [0; crate::appmgr::APP_MAX];
 static mut LAST_MSG: [u8; 64] = [0; 64];
@@ -261,6 +267,7 @@ impl Page for AppMgrPage {
     }
 
     fn render(&self, ctx: &PageCtx) -> PageResult {
+        if !crate::appmgr::enabled() { return unsafe { unavailable(ctx) }; }
         unsafe {
             crate::appmgr::ensure();
             crate::appmgr::rows_reset();
@@ -308,6 +315,7 @@ impl Page for AppMgrPage {
     }
 
     fn on_click(&self, idx: usize) {
+        if !crate::appmgr::enabled() { return; }
         // 页1 顶部按钮槽位: 0=批量, 3=重新应用隐藏; 槽1 是开关(只走 on_switch)
         unsafe {
             if idx == 0 {
@@ -331,6 +339,7 @@ impl Page for AppMgrPage {
     fn is_switch_row(&self, idx: usize) -> bool { idx == 1 }
 
     fn on_switch(&self, idx: usize) {
+        if !crate::appmgr::enabled() { return; }
         if idx == 1 {
             unsafe {
                 crate::appmgr::toggle_apply_mode();
@@ -340,6 +349,7 @@ impl Page for AppMgrPage {
     }
 
     fn needs_tick(&self) -> bool {
+        if !crate::appmgr::enabled() { return false; }
         unsafe {
             list_building() || crate::appmgr::has_req() || crate::appmgr::batch_pending()
                 || crate::appmgr::reapply_pending() || crate::appmgr::mode_pending()
@@ -347,6 +357,7 @@ impl Page for AppMgrPage {
     }
 
     fn tick(&self) {
+        if !crate::appmgr::enabled() { return; }
         unsafe {
             if list_building() {
                 if LB_DELAY > 0 { LB_DELAY -= 1; }
@@ -403,7 +414,7 @@ unsafe extern "C" fn uninstall_cancel(event: u32) {
 
 unsafe extern "C" fn uninstall_confirm(event: u32) {
     if crate::confirm_pop::click(crate::confirm_pop::SLOT_APP, event) == 0 { return; }
-    if crate::appmgr::detail_valid() {
+    if crate::appmgr::enabled() && crate::appmgr::detail_valid() {
         // 既有入口保留二次确认状态机，此处已由弹窗取得确认。
         if !crate::appmgr::detail_confirm() { crate::appmgr::detail_uninstall_click(); }
         if crate::appmgr::detail_uninstall_click() {
@@ -429,6 +440,7 @@ impl Page for AppDetailPage {
     }
 
     fn render(&self, ctx: &PageCtx) -> PageResult {
+        if !crate::appmgr::enabled() { return unsafe { unavailable(ctx) }; }
         unsafe {
             crate::confirm_pop::reset(crate::confirm_pop::SLOT_APP);
             if !crate::appmgr::detail_valid() {
@@ -479,6 +491,7 @@ impl Page for AppDetailPage {
     }
 
     fn on_click(&self, idx: usize) {
+        if !crate::appmgr::enabled() { return; }
         unsafe {
             if !crate::appmgr::detail_valid() {
                 if idx == 0 { nav_back(); }
@@ -503,10 +516,12 @@ impl Page for AppDetailPage {
     }
 
     fn needs_tick(&self) -> bool {
+        if !crate::appmgr::enabled() { return false; }
         unsafe { crate::appmgr::has_req() || crate::appmgr::excl_has_req() || crate::appmgr::detail_scan_pending() }
     }
 
     fn tick(&self) {
+        if !crate::appmgr::enabled() { return; }
         unsafe {
             let mut dirty = crate::appmgr::detail_scan_step();
             if crate::appmgr::has_req() {
@@ -561,6 +576,7 @@ impl Page for BatchPage {
     }
 
     fn render(&self, ctx: &PageCtx) -> PageResult {
+        if !crate::appmgr::enabled() { return unsafe { unavailable(ctx) }; }
         unsafe {
             crate::appmgr::rows_reset();
             put_str(core::ptr::addr_of_mut!(B_LBL_ALL) as *mut u8, "全选\0".as_bytes());
@@ -603,6 +619,7 @@ impl Page for BatchPage {
     }
 
     fn on_click(&self, idx: usize) {
+        if !crate::appmgr::enabled() { return; }
         unsafe {
             if idx == 1 {
                 crate::appmgr::sel_toggle_all();
@@ -637,6 +654,7 @@ impl Page for BatchPage {
     }
 
     fn needs_tick(&self) -> bool {
+        if !crate::appmgr::enabled() { return false; }
         unsafe {
             list_building() || crate::appmgr::batch_pending() || crate::appmgr::del_pending()
                 || crate::appmgr::has_req()
@@ -644,6 +662,7 @@ impl Page for BatchPage {
     }
 
     fn tick(&self) {
+        if !crate::appmgr::enabled() { return; }
         unsafe {
             if list_building() {
                 if LB_DELAY > 0 { LB_DELAY -= 1; }

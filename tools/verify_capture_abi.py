@@ -51,7 +51,7 @@ def verify(data):
     # mkdir and rename signatures + existing bridge share the same entrypoints.
     signature(data, 0x1105E8, "b0b588b000af0d46044616f0e7f80023")
     signature(data, 0x1112E8, "2de9f04fabb000af002800f074810378")
-    addresses = (ROOT / "supervisor/src/fw_api/fwaddr.rs").read_text()
+    addresses = (ROOT / "supervisor/src/fw_api/fwaddr.rs").read_text(encoding='utf-8')
     for name, value in (("CAPTURE_MKDIR", 0x0C1D05E9), ("CAPTURE_RENAME", 0x0C1D12E9),
                         ("CAPTURE_GET_FILE", 0x0C1B9701), ("CAPTURE_PUT_FILE", 0x0C1B979D), ("CAPTURE_FILE_POLL", 0x0C1D0BA5),
                         ("CAPTURE_SEM_INIT", 0x0C1EA25D), ("CAPTURE_SEM_DESTROY", 0x0C20690D),
@@ -59,9 +59,9 @@ def verify(data):
         found = re.findall(r"pub const " + name + r": u32 = (0x[\da-fA-F_]+);", addresses)
         require(len(found) == 1 and int(found[0].replace("_", ""), 16) == value, name + " production address")
     # Independent page registry entries must advance together.
-    state = (ROOT / "supervisor/src/state.rs").read_text()
-    page = (ROOT / "supervisor/src/page.rs").read_text()
-    ipc = (ROOT / "supervisor/src/ipc.rs").read_text()
+    state = (ROOT / "supervisor/src/state.rs").read_text(encoding='utf-8')
+    page = (ROOT / "supervisor/src/page.rs").read_text(encoding='utf-8')
+    ipc = (ROOT / "supervisor/src/ipc.rs").read_text(encoding='utf-8')
     require("PAGE_COUNT: usize = 44" in state, "registered page count")
     for name in ("PAGE_CAPTURE", "PAGE_RECORDINGS", "PAGE_SCREENSHOTS", "PAGE_RECORDSET", "PAGE_SHOTSET"):
         require("pub static " + name in state and "addr_of!(" + name + ")" in ipc, name + " IPC name registration")

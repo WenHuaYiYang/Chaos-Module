@@ -1,12 +1,18 @@
 // Shared independent PTY engine. Each including module owns separate state, queues and child task.
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
+#[cfg(not(target_arch = "arm"))]
 #[path = "nsh_queue.rs"]
 mod queue;
+#[cfg(not(target_arch = "arm"))]
 use queue::Spsc;
+#[cfg(target_arch = "arm")]
+use crate::nsh_memory::{self, Channel, queue::Spsc};
+#[cfg(target_arch = "arm")]
+use core::sync::atomic::{AtomicPtr, AtomicU32};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-enum State { Idle, Starting, Running, Exited, Failed, Stopping }
+pub(crate) enum State { Idle, Starting, Running, Exited, Failed, Stopping }
 
 const EINTR: i32 = -4;
 const EIO: i32 = -5;
@@ -51,19 +57,54 @@ static CHILD_EXIT: AtomicI32 = AtomicI32::new(0);
 static CHILD_CONSOLE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_EXIT: AtomicUsize = AtomicUsize::new(0);
 static LOW_FDS_READY: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_arch = "arm"))]
 static RX: Spsc<RX_CAP> = Spsc::new();
+#[cfg(not(target_arch = "arm"))]
 static TX: Spsc<TX_CAP> = Spsc::new();
 static DROPPED: AtomicUsize = AtomicUsize::new(0);
 static NOTICE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NOTICE_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
-fn state() -> State {
+#[cfg(target_arch = "arm")]
+static CHANNEL: AtomicPtr<Channel> = AtomicPtr::new(core::ptr::null_mut());
+#[cfg(target_arch = "arm")]
+static EPOCH: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn binding_current() -> bool {
+    #[cfg(target_arch = "arm")]
+    {
+        EPOCH.load(Ordering::Acquire) == nsh_memory::epoch()
+            && nsh_memory::channel(CHANNEL_INDEX).is_some_and(|channel| {
+                core::ptr::eq(CHANNEL.load(Ordering::Acquire), channel)
+            })
+    }
+    #[cfg(not(target_arch = "arm"))]
+    { true }
+}
+
+// An active worker may finish draining the retired provider. Native modules
+// stay resident, and start cannot replace the pointer before the child exits.
+unsafe fn rx() -> &'static Spsc<RX_CAP> {
+    #[cfg(target_arch = "arm")]
+    { &(*CHANNEL.load(Ordering::Acquire)).rx }
+    #[cfg(not(target_arch = "arm"))]
+    { &RX }
+}
+
+unsafe fn tx() -> &'static Spsc<TX_CAP> {
+    #[cfg(target_arch = "arm")]
+    { &(*CHANNEL.load(Ordering::Acquire)).tx }
+    #[cfg(not(target_arch = "arm"))]
+    { &TX }
+}
+
+pub(crate) fn state() -> State {
     match STATE.load(Ordering::Acquire) {
         0 => State::Idle, 1 => State::Starting, 2 => State::Running,
         3 => State::Exited, 5 => State::Stopping, _ => State::Failed,
     }
 }
-fn error() -> i32 {
+pub(crate) fn error() -> i32 {
     let api = API_ERROR.load(Ordering::Acquire);
     if api != 0 { api } else { SESSION_ERROR.load(Ordering::Acquire) }
 }
@@ -71,21 +112,35 @@ fn api_error(code: i32) -> Result<(), i32> {
     API_ERROR.store(code, Ordering::Release);
     Err(code)
 }
-fn start() -> Result<(), i32> {
+pub(crate) fn start() -> Result<(), i32> {
+    #[cfg(target_arch = "arm")]
+    let (channel, epoch) = {
+        let epoch = nsh_memory::epoch();
+        let Some(channel) = nsh_memory::channel(CHANNEL_INDEX) else { return api_error(ENOTSUP); };
+        if epoch != nsh_memory::epoch() { return api_error(EBUSY); }
+        (channel, epoch)
+    };
     let current = state();
     if current == State::Stopping { return api_error(EBUSY); }
-    if matches!(current, State::Starting | State::Running) { return Ok(()); }
+    if matches!(current, State::Starting | State::Running) {
+        return if binding_current() { Ok(()) } else { api_error(EBUSY) };
+    }
+    STOP_REQUEST.store(false, Ordering::Relaxed);
     if STATE.compare_exchange(current as u8, State::Starting as u8,
         Ordering::AcqRel, Ordering::Acquire).is_err() { return api_error(EBUSY); }
     // Final-state publication guarantees the previous worker has released
     // all ring/fd ownership before the sole PAN caller resets these queues.
-    unsafe { RX.reset_quiescent(); TX.reset_quiescent(); }
+    #[cfg(target_arch = "arm")]
+    {
+        CHANNEL.store(core::ptr::from_ref(channel).cast_mut(), Ordering::Release);
+        EPOCH.store(epoch, Ordering::Release);
+    }
+    unsafe { rx().reset_quiescent(); tx().reset_quiescent(); }
     DROPPED.store(0, Ordering::Relaxed);
     NOTICE_COUNT.store(0, Ordering::Relaxed);
     NOTICE_OFFSET.store(0, Ordering::Relaxed);
     API_ERROR.store(0, Ordering::Release);
     SESSION_ERROR.store(0, Ordering::Release);
-    STOP_REQUEST.store(false, Ordering::Relaxed);
     REQUEST.store(true, Ordering::Release);
     if !WORKER_STARTED.swap(true, Ordering::AcqRel) {
         // 空链与 NULL 等价: task_spawn 读 *actions 取链头, 空链的头是 0。
@@ -109,19 +164,21 @@ fn start() -> Result<(), i32> {
     }
     Ok(())
 }
-fn send(input: &[u8]) -> Result<(), i32> {
+pub(crate) fn send(input: &[u8]) -> Result<(), i32> {
     if input.len() > TX_CAP { return api_error(EMSGSIZE); }
     if input.iter().any(|&b| b == 0) { return api_error(EINVAL); }
     if input.iter().any(|&b| b == 4) { return api_error(ENOTSUP); }
     if input.is_empty() { API_ERROR.store(0, Ordering::Release); return Ok(()); }
-    if !matches!(state(), State::Starting | State::Running) { return api_error(EBUSY); }
+    if !matches!(state(), State::Starting | State::Running) || !binding_current() {
+        return api_error(EBUSY);
+    }
     let failure = SESSION_ERROR.load(Ordering::Acquire);
     if failure != 0 { return api_error(failure); }
-    if !unsafe { TX.push_all(input) } { return api_error(EBUSY); }
+    if !unsafe { tx().push_all(input) } { return api_error(EBUSY); }
     API_ERROR.store(0, Ordering::Release);
     Ok(())
 }
-fn stop() {
+pub(crate) fn stop() {
     loop {
         let current = state();
         if !matches!(current, State::Starting | State::Running) { return; }
@@ -161,11 +218,11 @@ fn overflow_note(out: &mut [u8], count: usize) -> usize {
     } else { NOTICE_OFFSET.store(offset + got, Ordering::Relaxed); }
     got
 }
-fn receive(out: &mut [u8]) -> usize {
-    if out.is_empty() { return 0; }
+pub(crate) fn receive(out: &mut [u8]) -> usize {
+    if out.is_empty() || !binding_current() { return 0; }
     let pending = NOTICE_COUNT.load(Ordering::Relaxed);
     if pending != 0 { return overflow_note(out, pending); }
-    let got = unsafe { RX.pop(out) };
+    let got = unsafe { rx().pop(out) };
     if got != 0 { return got; }
     let dropped = DROPPED.swap(0, Ordering::AcqRel);
     if dropped == 0 { return 0; }
@@ -276,7 +333,7 @@ impl Session {
         // Producer is gated by State::Stopping. Only the consumer advances
         // tail; never reset a live ring or overwrite producer-owned storage.
         for _ in 0..TX_CAP / IO_CHUNK {
-            if TX.pop(&mut self.pending) == 0 { break; }
+            if tx().pop(&mut self.pending) == 0 { break; }
         }
     }
     unsafe fn write_once(&mut self) {
@@ -297,7 +354,7 @@ impl Session {
             return;
         }
         if self.pending_offset == self.pending_len {
-            self.pending_len = TX.pop(&mut self.pending); self.pending_offset = 0;
+            self.pending_len = tx().pop(&mut self.pending); self.pending_offset = 0;
         }
         if self.pending_len == 0 { return; }
         let remaining = &self.pending[self.pending_offset..self.pending_len];
@@ -314,7 +371,7 @@ impl Session {
             let result = crate::fw_api::nsh_read(self.master.0, &mut chunk);
             if result > 0 && result as usize <= chunk.len() {
                 let count = result as usize;
-                let kept = RX.push_some(&chunk[..count]);
+                let kept = rx().push_some(&chunk[..count]);
                 if kept != count {
                     let lost = count - kept;
                     let mut previous = DROPPED.load(Ordering::Relaxed);
@@ -385,12 +442,14 @@ impl Session {
 }
 unsafe fn worker_step(session: &mut Option<Session>) {
     if let Some(active) = session.as_mut() {
+        if !binding_current() { stop(); }
         if let Some(result) = active.pump() {
             *session = None; // master/local storage must die before publication
             SESSION_ERROR.store(result, Ordering::Release);
             STATE.store(if result < 0 { State::Failed } else { State::Exited } as u8, Ordering::Release);
         }
     } else if REQUEST.swap(false, Ordering::AcqRel) {
+        if !binding_current() { stop(); }
         if STOP_REQUEST.swap(false, Ordering::AcqRel) {
             STATE.store(State::Exited as u8, Ordering::Release);
             return; // stop before opening: no child, fd or console to reclaim
@@ -414,6 +473,7 @@ unsafe extern "C" fn worker_entry(_argc: i32, _argv: *mut *mut u8) -> i32 {
     let mut session = None;
     loop {
         worker_step(&mut session);
-        let _ = crate::fw_api::nsh_usleep(if session.is_some() { ACTIVE_SLEEP_US } else { IDLE_SLEEP_US });
+        let _ = crate::fw_api::nsh_usleep(if session.is_some() { ACTIVE_SLEEP_US }
+            else if binding_current() { IDLE_SLEEP_US } else { 1_000_000 });
     }
 }

@@ -7,6 +7,8 @@ With an image, also check identity, real getter and stock return-home consumer.
 from pathlib import Path
 import argparse,hashlib,re,struct
 ROOT=Path(__file__).resolve().parents[1]
+# 源码都是 UTF-8（含中文注释），显式指定编码：Windows 默认 GBK 会解码失败。
+ENC='utf-8'
 SHA256='519307675665e4866d722a8119a98589c397b614ac3294cb87bfc86de45756ec'
 VALUES={'POWER_MANAGER_BATTERY_LEVEL':0x0CA6E6A9,
         'HOME_PREPARE_WATCHFACE':0x0C50FD7D,'APP_RETURN_HOME_SLOT':0x200EB6F0}
@@ -14,11 +16,11 @@ VALUES={'POWER_MANAGER_BATTERY_LEVEL':0x0CA6E6A9,
 def verify_sources():
     for name,value in VALUES.items():
         for path in [ROOT/'supervisor/src/fw_api/fwaddr.rs',ROOT/'supervisor/tests/floating_ball_services_arm.rs']:
-            matches=re.findall(r'pub const '+name+r': u32 = (0x[0-9a-fA-F_]+);',path.read_text())
+            matches=re.findall(r'pub const '+name+r': u32 = (0x[0-9a-fA-F_]+);',path.read_text(encoding=ENC))
             assert len(matches)==1 and int(matches[0].replace('_',''),16)==value,(path,name)
-    text=(ROOT/'supervisor/src/fw_api/navigation.rs').read_text()
+    text=(ROOT/'supervisor/src/fw_api/navigation.rs').read_text(encoding=ENC)
     assert not re.search(r'\bpage_(?:goto|back)\(',text),'page navigation is not an app-level home request'
-    text=(ROOT/'supervisor/src/fw_api/battery.rs').read_text()
+    text=(ROOT/'supervisor/src/fw_api/battery.rs').read_text(encoding=ENC)
     assert 'POWER_MANAGER_BATTERY_LEVEL' in text and 'ioctl(' not in text and 'opendir(' not in text
 
 def signature(data,off,hexbytes):

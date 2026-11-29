@@ -21,6 +21,19 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "supervisor/corona_vendor"
 TESTS = ROOT / "supervisor/tests/corona"
+
+
+def digest_of(path: Path) -> str:
+    """SHA-256 of the file with CRLF folded to LF.
+
+    upstream.sha256 是按 git blob(LF)算的。Windows 上 core.autocrlf 会把工作区
+    检出成 CRLF, 直接对 bytes 求哈希就会误报"vendored 文件被改动"。换行符不是
+    内容差异, 这里统一按 LF 归一化后再比对。
+    """
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+
 VERBATIM = (
     "LICENSE",
     "src/p67_backgrounds.inc", "src/p67_launcher.inc",
@@ -60,7 +73,7 @@ def verify_sources(upstream: Path | None) -> None:
                     or relative == "tests/p67_launcher_harness.c" or actual.read_bytes() == expected.read_bytes(),
                     f"vendored file differs from Corona: {relative}")
     pinned = {}
-    for line in (TESTS / "upstream.sha256").read_text().splitlines():
+    for line in (TESTS / "upstream.sha256").read_text(encoding='utf-8').splitlines():
         if not line or line.startswith("#"):
             continue
         digest, relative = line.split(None, 1)
@@ -68,7 +81,7 @@ def verify_sources(upstream: Path | None) -> None:
     require(set(pinned) == {path.relative_to(ROOT).as_posix() for path, _ in entries},
             "upstream checksum manifest must cover exactly the vendored dependencies and harnesses")
     for relative, digest in pinned.items():
-        require(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() == digest,
+        require(digest_of(ROOT / relative) == digest,
                 f"pinned upstream checksum mismatch: {relative}")
     print(f"pinned provenance: {len(entries)} files OK (V2 adapters retain upstream provenance)", flush=True)
 
@@ -85,7 +98,7 @@ def rust_function(source: str, name: str) -> str:
 
 
 def check_integration() -> None:
-    shim = (ROOT / "supervisor/corona_blur.c").read_text()
+    shim = (ROOT / "supervisor/corona_blur.c").read_text(encoding='utf-8')
     require('#include "corona_vendor/src/p67_backgrounds.inc"' in shim,
             "C adapter must include Corona's complete four-surface implementation")
     for symbol in ("chaos_corona_backgrounds_commit",
@@ -94,7 +107,7 @@ def check_integration() -> None:
         require(symbol in shim, f"missing C ABI: {symbol}")
     require("chaos_corona_redraw" not in shim,
             "old nullable redraw callback must not replace Corona's redraw seam")
-    home = (ROOT / "supervisor/src/background_home.rs").read_text()
+    home = (ROOT / "supervisor/src/background_home.rs").read_text(encoding='utf-8')
     corona = rust_function(home, "corona_tick")
     require("backgrounds_poll()" in corona, "Corona owner must poll all four native hooks")
     for obsolete in ("attach_borrowed", "SCENE.attach(", "masked_targets(",
@@ -105,7 +118,7 @@ def check_integration() -> None:
     owner = rust_function(home, "tick")
     require(owner.index("corona_tick()") < owner.index("background_surfaces::tick("),
             "Corona must intercept the tick before legacy surface mutations")
-    bridge = (ROOT / "supervisor/src/corona_blur.rs").read_text()
+    bridge = (ROOT / "supervisor/src/corona_blur.rs").read_text(encoding='utf-8')
     require("chaos_corona_backgrounds_commit" in bridge,
             "Rust bridge must commit Corona's complete paths")
     print("Chaos four-surface ownership wiring: OK", flush=True)
@@ -113,7 +126,7 @@ def check_integration() -> None:
 
 def check_c_abi_contract() -> None:
     """Check the thin C seam cannot silently configure only one surface."""
-    shim = (ROOT / "supervisor/corona_blur.c").read_text()
+    shim = (ROOT / "supervisor/corona_blur.c").read_text(encoding='utf-8')
     required = (
         "int chaos_corona_backgrounds_commit(uint32_t enabled, uint32_t region_mask)",
         "struct rh_backgrounds backgrounds",
@@ -146,7 +159,7 @@ def check_c_abi_contract() -> None:
 
 def check_owner_state_contract() -> None:
     """Static guards complement the compiled production owner tests below."""
-    home_source = (ROOT / "supervisor/src/background_home.rs").read_text()
+    home_source = (ROOT / "supervisor/src/background_home.rs").read_text(encoding='utf-8')
     corona = rust_function(home_source, "corona_tick")
     required = (
         "if st_rd!(CORONA_BG_ACTIVE) == 0",
@@ -173,7 +186,7 @@ def check_owner_state_contract() -> None:
     owner_tick = rust_function(home_source, "tick")
     require(owner_tick.index("corona_tick()") < owner_tick.index("background_surfaces::tick("),
             "legacy surface worker must not run before Corona arbitration")
-    zones = (ROOT / "supervisor/src/blur_zone.rs").read_text()
+    zones = (ROOT / "supervisor/src/blur_zone.rs").read_text(encoding='utf-8')
     mask_body = rust_function(zones, "mask")
     require(mask_body.index("ensure_loaded();") < mask_body.index("st_rd!(MASK)"),
             "mask() must load persisted regions before returning the shared mask")
@@ -198,6 +211,9 @@ def run_harnesses() -> None:
             # Clang 23 diagnoses legacy harness counters set only for debugging.
             # Keep all other warnings fatal and leave vendored harnesses intact.
             flags += ["-Wno-error=unused-but-set-variable", "-Wno-error=unused-but-set-global"]
+            # MSVC 的 UCRT 把 strcpy 标成 deprecated。harness 是上游原样保留的代码,
+            # 不该为此改写; 关掉这条平台特有的弃用告警即可, 其它警告仍然 fatal。
+            flags += ["-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations"]
         for name in HARNESSES:
             source = temp / "tests" / name
             shutil.copy2(TESTS / name, source)
@@ -226,7 +242,7 @@ def run_harnesses() -> None:
 
 def run_owner_harness() -> None:
     """Compile production Rust owner functions with host-only ABI stubs."""
-    source = (ROOT / "supervisor/src/background_home.rs").read_text()
+    source = (ROOT / "supervisor/src/background_home.rs").read_text(encoding='utf-8')
     signatures = {
         "corona_tick": "() -> bool",
         "pending": "() -> bool",
@@ -241,13 +257,13 @@ def run_owner_harness() -> None:
         temp = Path(directory)
         included = temp / "production_owner.rs"
         generated += "\nunsafe fn masked_targets(full: [u32; 4]) -> [u32; 4] {" + rust_function(source, "masked_targets") + "}\n"
-        included.write_text(generated)
-        region_source = (ROOT / "supervisor/src/blur_zone.rs").read_text()
+        included.write_text(generated, encoding='utf-8')
+        region_source = (ROOT / "supervisor/src/blur_zone.rs").read_text(encoding='utf-8')
         region = temp / "production_region.rs"
         region.write_text("pub(crate) unsafe fn ensure_loaded() {"
                           + rust_function(region_source, "ensure_loaded") + "}\n"
                           + "pub(crate) unsafe fn mask() -> u32 {"
-                          + rust_function(region_source, "mask") + "}\n")
+                          + rust_function(region_source, "mask") + "}\n", encoding='utf-8')
         binary = temp / "owner.test"
         environment = dict(os.environ, CHAOS_CORONA_OWNER_SOURCE=str(included),
                            CHAOS_CORONA_REGION_SOURCE=str(region))
@@ -258,7 +274,7 @@ def run_owner_harness() -> None:
 
 
 def run_restore_harness() -> None:
-    source = (ROOT / "supervisor/src/background_surfaces.rs").read_text()
+    source = (ROOT / "supervisor/src/background_surfaces.rs").read_text(encoding='utf-8')
     signatures = {
         "consume": "unsafe fn consume()",
         "owns_root": "unsafe fn owns_root(root: u32, roots: Option<[u32; 4]>) -> bool",
@@ -273,7 +289,7 @@ def run_restore_harness() -> None:
     with tempfile.TemporaryDirectory(prefix="chaos-corona-restore-") as directory:
         temp = Path(directory)
         included = temp / "production_restore.rs"
-        included.write_text(generated)
+        included.write_text(generated, encoding='utf-8')
         binary = temp / "restore.test"
         environment = dict(os.environ, CHAOS_CORONA_RESTORE_SOURCE=str(included))
         subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2021",
@@ -294,16 +310,17 @@ def c_function(source: str, name: str) -> str:
 
 
 def run_abi_harness() -> None:
-    source = (ROOT / "supervisor/corona_blur.c").read_text()
+    source = (ROOT / "supervisor/corona_blur.c").read_text(encoding='utf-8')
     generated = "\n".join(c_function(source, name) for name in
                           ("chaos_corona_backgrounds_commit", "chaos_corona_backgrounds_poll",
                            "chaos_corona_launcher_position", "chaos_corona_backgrounds_idle"))
     with tempfile.TemporaryDirectory(prefix="chaos-corona-abi-") as directory:
         temp = Path(directory)
         included = temp / "production_abi.c"
-        included.write_text(generated)
+        included.write_text(generated, encoding='utf-8')
         binary = temp / "abi.test"
-        extra = ["-Wno-error=unused-but-set-variable", "-Wno-error=unused-but-set-global"] if os.name == "nt" and "clang" in Path(os.environ.get("CC", "cc")).name else []
+        extra = ["-Wno-error=unused-but-set-variable", "-Wno-error=unused-but-set-global",
+                 "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations"] if os.name == "nt" and "clang" in Path(os.environ.get("CC", "cc")).name else []
         subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                         *extra,
                         "-fsanitize=address,undefined", "-I", str(VENDOR / "include"),

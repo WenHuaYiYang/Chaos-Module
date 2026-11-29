@@ -27,6 +27,8 @@
 | [构建与发版](BUILD.md) | 工具链、缓存、产物、版本与 CI |
 | [测试指南](TESTING.md) | 按改动选择主机测试与真机验收 |
 | [架构](ARCHITECTURE.md) | 启动链、页面模型与 IPC |
+| [插件阶段计划](PLUGIN-ROADMAP.md) | P0/P1/P2 范围、当前暂停点、两端配套和验收步骤 |
+| [插件架构](PLUGIN-ARCHITECTURE.md) / [历史验收](PLUGIN-STAGE2-VERIFY.md) | `.chx`、宿主与已记录的本地和真机结果 |
 | [灵动点系统服务 ABI](FLOATING-BALL-SERVICES-ABI.md) | 电量与返回表盘接口的固件依据和验证边界 |
 | [当前性能说明](PERFORMANCE.md) | 已实施优化、体验取舍、验证范围和后续计划 |
 | [更新日志](CHANGELOG.md) | 版本历史及本 fork 未发布变更 |

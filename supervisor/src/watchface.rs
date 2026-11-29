@@ -1,4 +1,4 @@
-// 表盘列表 / 选择 / 摇一摇切表盘
+﻿// 表盘列表 / 选择 / 摇一摇切表盘
 
 use crate::*;
 use crate::mem::{rd16, rd32, rd8};
@@ -363,10 +363,10 @@ unsafe fn tick_busy() -> bool {
     // 不判它的话, 打开过一次 Chaos 的人中档就永远不生效(优化归零)。
     if st_rd!(APP_FG) != 0
         && fw_api::screen_is_on()
-        && fg <= MAX_PID
+        && page_known(fg)
         && PAGES[fg].built != 0
         && page_is_live(fg)
-        && PAGE_TABLE[fg].needs_tick()
+        && crate::ui::page_of(fg).needs_tick()
     {
         return true;
     }
@@ -381,6 +381,8 @@ unsafe fn tick_busy() -> bool {
     || confirm_pop::pending()
     || background_home::pending()
     || crate::s541_launcher::pending()
+    || crate::plugin_live::pending()
+    || crate::plugin_native::retirement_pending()
     || crate::quickapp_animation::pending()
     || beautify_restore::pending()
     || crate::desktop_scale::scrolling()
@@ -476,7 +478,7 @@ unsafe fn tick_pages(lite: bool) {
     //    (render_page 返回值: -1 = 失败, 0 = 复用旧树, 1 = 真重建; 这里只数失败。)
     {
         let fgp = st_rd!(FG_PAGE) as usize;
-        if fgp <= MAX_PID
+        if page_known(fgp)
             && fw_api::screen_is_on()
             && PAGES[fgp].root != 0
             && PAGES[fgp].built == 0
@@ -490,8 +492,8 @@ unsafe fn tick_pages(lite: bool) {
     // 2. 页面 tick 分发: 只调前台页(存活门在各页 tick 内部再查一次)
     {
         let fgp = st_rd!(FG_PAGE) as usize;
-        if fgp <= MAX_PID && PAGES[fgp].built != 0 && page_is_live(fgp) {
-            let page_ref = PAGE_TABLE[fgp];
+        if page_known(fgp) && PAGES[fgp].built != 0 && page_is_live(fgp) {
+            let page_ref = crate::ui::page_of(fgp);
             if page_ref.needs_tick() {
                 page_ref.tick();
             }
@@ -554,6 +556,8 @@ unsafe fn tick_background(lite: bool) {
     }
     // Launcher 图标: 模拟器安全模式下保留 —— 这是进 Chaos 页面的唯一入口。
     crate::launcher_entry::tick();
+    // 自启动注册：见 ipc::autoreg_tick。放在 launcher 之后，桌面树就绪才动手。
+    crate::ipc::autoreg_tick();
 }
 
 #[no_mangle]
@@ -665,6 +669,7 @@ pub(crate) unsafe fn maintenance_arm() {
     if st_rd!(SHAKE_TIMER) == 0 {
         let tm: unsafe extern "C" fn(u32) = chaos_shake_timer;
         let t = fw_api::timer_create(tm as u32, TICK_FAST_MS, 0);
+
         st_wr!(SHAKE_TIMER, t);
         st_wr!(TIMER_CREATE_N, st_rd!(TIMER_CREATE_N).wrapping_add(1));
         // 允许自适应之前先验句柄: create 返回的就是 lv_timer_t*, 周期在 +0x00,

@@ -116,10 +116,7 @@ unsafe extern "C" fn reboot_task(_argc: i32, _argv: *mut *mut u8) -> i32 {
     #[cfg(test)]
     let rc = crate::network_mock_system(b"reboot\0");
     #[cfg(not(test))]
-    let rc = {
-        let f: unsafe extern "C" fn(Cp) -> i32 = transmute(fwaddr::NSH_SYSTEM as usize);
-        libc_result(f(b"reboot\0".as_ptr()))
-    };
+    let rc = super::nsh_system(b"reboot\0".as_ptr());
     REBOOT_RESULT.store(rc, Ordering::Release);
     rc
 }

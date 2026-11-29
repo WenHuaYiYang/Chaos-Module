@@ -1,4 +1,5 @@
 //! Bounded, whole-record RAM log. No filesystem or firmware dependency.
+#[repr(C)]
 pub(crate) struct Records<const N: usize> {
     bytes: [u8; N],
     start: usize,

@@ -165,7 +165,7 @@ def main():
                 'font_license':'OFL.txt','font_subset_family':'Chaos Arc UI','chars':CHARS,
                 'mask_sampling':4,'battery_stroke':{'start':'bottom','closed_track':True,'sweep_degrees':360,'moving_end':'hollow dot','style':'flat solid colours','bevel':False,'shadow':False},'sizes':[32,72],
                 'sha256':{name:hashlib.sha256(data).hexdigest() for name,data in generated.items()}}
-    (ASSETS/'ASSETS.json').write_text(json.dumps(metadata,ensure_ascii=False,indent=2)+'\n')
+    (ASSETS/'ASSETS.json').write_text(json.dumps(metadata,ensure_ascii=False,indent=2)+'\n', encoding='utf-8')
     print({name:len(data) for name,data in generated.items()})
 
 

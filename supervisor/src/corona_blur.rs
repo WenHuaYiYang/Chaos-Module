@@ -29,6 +29,8 @@ extern "C" {
     fn chaos_corona_backgrounds_owned() -> u32;
     fn chaos_corona_diagnostics(out: *mut u8, capacity: u32) -> u32;
     fn chaos_corona_set_scene(id: u32);
+    fn chaos_corona_blur_available() -> u32;
+    fn chaos_corona_atlas_available() -> u32;
 }
 
 static mut LOADED: bool = false;
@@ -77,8 +79,11 @@ pub(crate) unsafe fn enabled() -> bool {
 
 pub(crate) unsafe fn save_failed() -> bool { SAVE_FAILED }
 
-/// 模糊是否启用(与算法号无关)。
-pub(crate) unsafe fn active() -> bool { enabled() }
+pub(crate) unsafe fn available() -> bool { chaos_corona_blur_available() != 0 }
+pub(crate) unsafe fn atlas_available() -> bool { chaos_corona_atlas_available() != 0 }
+
+/// 已配置启用且对应的原生缓冲已就绪。
+pub(crate) unsafe fn active() -> bool { available() && enabled() }
 
 /// 当前算法号(0/1/2); 关闭时返回值无意义, 用 active() 判断开关。
 pub(crate) unsafe fn algo() -> u32 {

@@ -5,6 +5,7 @@ use crate::connect_permission as permission;
 
 pub(crate) struct ConnectPage;
 pub(crate) static PAGE: ConnectPage = ConnectPage;
+const LOG_HELP: &[u8] = "操作日志仅保存在内存，重启后清空。\0".as_bytes();
 unsafe fn toggle() { crate::bridge_cfg::toggle(); }
 static ENABLED: ToggleDef = ToggleDef {
     get: crate::bridge_cfg::enabled, toggle, status: None,
@@ -17,7 +18,8 @@ static ROWS: &[RowModel] = &[
     RowModel::action("发起蓝牙配对\0".as_bytes(),crate::connect_radio::start,0,None),
     RowModel::nav("权限设置\0".as_bytes(), Pid::ConnectPermissions as u32),
     RowModel::nav("ChaosConnect日志\0".as_bytes(), Pid::ConnectLog as u32),
-    RowModel::note("支持Android ChaosConnect及配套插件。Android与插件均可独立设置连接确认和操作权限。\n操作日志仅保存在内存，支持刷新、翻页和清空，重启后清空。\0".as_bytes()),
+    RowModel::note("支持Android ChaosConnect及配套插件。Android与插件均可独立设置连接确认和操作权限。\0".as_bytes()),
+    RowModel::note(LOG_HELP),
 ];
 unsafe fn connection_text()->*const u8{
     if !crate::bridge_cfg::enabled(){"已停用\0".as_ptr()}
@@ -43,6 +45,13 @@ unsafe fn authorization_text()->*const u8{
 static mut LAST:u32=u32::MAX;
 impl MenuSpec for ConnectPage {
     fn rows(&self) -> &'static [RowModel] { ROWS }
+    fn row_visible(&self, row: &RowModel) -> bool {
+        match row.kind {
+            kit::RowKind::Nav(pid) if pid == Pid::ConnectLog as u32 => crate::connect_log::workspace().is_some(),
+            kit::RowKind::Note if row.label == LOG_HELP => crate::connect_log::workspace().is_some(),
+            _ => true,
+        }
+    }
 }
 impl Page for ConnectPage {
     fn on_enter(&self){unsafe{permission::load();}}
@@ -122,6 +131,8 @@ mobile_permission!(MANAGE_DEF,manage_allowed,toggle_manage,permission::MANAGE);
 mobile_permission!(DEV_DEF,dev_allowed,toggle_dev,permission::DEVELOPER);
 mobile_permission!(NSH_DEF,nsh_allowed,toggle_nsh,permission::NSH);
 mobile_permission!(CONTROL_DEF,control_allowed,toggle_control,permission::CONTROL);
+const NSH_HELP: &[u8] =
+    "NSH终端默认关闭，允许后可直接执行系统命令。关闭权限会中止终端会话。\0".as_bytes();
 static ANDROID_ROWS:&[RowModel]=&[
     RowModel{label:"安装资源包\0".as_bytes(),sub:RowSub::Dyn(install_policy_text),kind:kit::RowKind::Fn(open_install_policy),trailing:0,refresh:None},
     RowModel{label:"允许Android连接\0".as_bytes(),sub:RowSub::Dyn(connection_policy_text),kind:kit::RowKind::Fn(open_android_policy),trailing:0,refresh:None},
@@ -132,9 +143,19 @@ static ANDROID_ROWS:&[RowModel]=&[
     RowModel::toggle("NSH终端\0".as_bytes(),&NSH_DEF),
     RowModel::toggle("设备控制（预留）\0".as_bytes(),&CONTROL_DEF),
     RowModel{label:"开发者模式二次确认\0".as_bytes(),sub:RowSub::Dyn(policy_text),kind:kit::RowKind::Fn(open_developer_policy),trailing:0,refresh:None},
-    RowModel::note("默认每次连接需确认，仅允许读取文件。NSH终端默认关闭，允许后可直接执行系统命令，不受文件目录限制。关闭权限立即中止对应操作。开发者模式还须通过原开发者策略确认。设备控制为后续功能预留，目前无控制指令。手机不能修改这些权限。\0".as_bytes()),
+    RowModel::note("默认每次连接需确认，仅允许读取文件。关闭权限立即中止对应操作。开发者模式还须通过原开发者策略确认。设备控制为后续功能预留，目前无控制指令。手机不能修改这些权限。\0".as_bytes()),
+    RowModel::note(NSH_HELP),
 ];
-impl MenuSpec for AndroidPermissionsPage{fn rows(&self)->&'static [RowModel]{ANDROID_ROWS}}
+impl MenuSpec for AndroidPermissionsPage {
+    fn rows(&self)->&'static [RowModel] { ANDROID_ROWS }
+    fn row_visible(&self, row: &RowModel) -> bool {
+        match row.kind {
+            kit::RowKind::Toggle(def) if core::ptr::eq(def, &NSH_DEF) => crate::terminal_ui::available(),
+            kit::RowKind::Note if row.label == NSH_HELP => crate::terminal_ui::available(),
+            _ => true,
+        }
+    }
+}
 impl Page for AndroidPermissionsPage{
     fn on_enter(&self){unsafe{permission::load();}}
     fn fill_title(&self,p:*mut u8){unsafe{put_str(p,"Android端权限\0".as_bytes());}}

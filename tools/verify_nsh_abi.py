@@ -133,7 +133,7 @@ def verify_sources() -> None:
         'NSH_SESSION': 0x0C23DDAD, 'NSH_USLEEP': 0x0C1F5D0D,
         'NSH_ERRNO_LOCATION': 0x0C1E45BD, 'NSH_USER_FREE': 0x0C1F8FF9,
     }
-    addresses = (ROOT / 'supervisor/src/fw_api/fwaddr.rs').read_text()
+    addresses = (ROOT / 'supervisor/src/fw_api/fwaddr.rs').read_text(encoding='utf-8')
     for name, value in expected.items():
         matches = re.findall(rf'pub const {name}: u32 = (0x[0-9a-fA-F_]+);', addresses)
         require(len(matches) == 1 and int(matches[0].replace('_', ''), 16) == value,

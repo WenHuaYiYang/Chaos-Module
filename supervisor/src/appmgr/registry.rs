@@ -12,7 +12,7 @@ pub(crate) unsafe fn load_file(path: *const u8) -> bool {
     if fd < 0 { REG_N = 0; return false; }
     let mut n = 0usize;
     while n < REG_CAP {
-        let got = fw_api::read(fd, REG_BUF.as_mut_ptr().add(n), (REG_CAP - n) as u32);
+        let got = fw_api::read(fd, (*storage()).reg_buf.as_mut_ptr().add(n), (REG_CAP - n) as u32);
         if got <= 0 { break; }
         n += got as usize;
     }
@@ -29,7 +29,7 @@ pub(crate) unsafe fn load_file(path: *const u8) -> bool {
 
 /// 解析一个应用对象(*p 在 '{'), 抽字段并登记条目。返回 0=ok(到达 '}' 之后)。
 pub(crate) unsafe fn scan_object(p: &mut usize, src: u8) -> u8 {
-    let base = REG_BUF.as_ptr();
+    let base = (*storage()).reg_buf.as_ptr();
     let len = REG_N;
     let start = *p;
     let mut pkg = [0u8; 44];
@@ -216,7 +216,7 @@ pub(crate) unsafe fn scan_object(p: &mut usize, src: u8) -> u8 {
     }
     let i = APP_N;
     let mut k = 0usize;
-    while k < 44 { E_PKG[i][k] = pkg[k]; if pkg[k] == 0 { break; } k += 1; }
+    while k < 44 { (*storage()).e_pkg[i][k] = pkg[k]; if pkg[k] == 0 { break; } k += 1; }
     // 显示名缺省回退 = 包名; 锁定条目在名字尾部标注
     if name[0] == 0 {
         let mut k = 0usize;
@@ -231,15 +231,15 @@ pub(crate) unsafe fn scan_object(p: &mut usize, src: u8) -> u8 {
         name[o] = 0;
     }
     let mut k = 0usize;
-    while k < 32 { E_NAME[i][k] = name[k]; k += 1; }
-    E_OFF[i] = start as u32;
-    E_LEN[i] = (end - start) as u32;
-    E_SRC[i] = src;
-    E_LOCK[i] = locked;
+    while k < 32 { (*storage()).e_name[i][k] = name[k]; k += 1; }
+    (*storage()).e_off[i] = start as u32;
+    (*storage()).e_len[i] = (end - start) as u32;
+    (*storage()).e_src[i] = src;
+    (*storage()).e_lock[i] = locked;
     let mut kv = 0usize;
-    while kv < 24 { E_VER[i][kv] = ver[kv]; kv += 1; }
+    while kv < 24 { (*storage()).e_ver[i][kv] = ver[kv]; kv += 1; }
     let mut ki = 0usize;
-    while ki < 32 { E_ICON[i][ki] = icon[ki]; ki += 1; }
+    while ki < 32 { (*storage()).e_icon[i][ki] = icon[ki]; ki += 1; }
     // 隐藏注册表里的对象视作已隐藏(hideFlag 仅为固件约定, 展示态以所在文件为准)
     let _ = hidden;
     APP_N += 1;
@@ -257,7 +257,7 @@ pub(crate) unsafe fn parse_registry(src: u8) -> u8 {
         return 0;
     }
     if OVERSIZE != 0 { return bad(REG_N); }
-    let base = REG_BUF.as_ptr();
+    let base = (*storage()).reg_buf.as_ptr();
     let len = REG_N;
     let mut p = 0usize;
     s_ws(base, len, &mut p);

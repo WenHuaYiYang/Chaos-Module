@@ -28,6 +28,12 @@ mod page {pub mod motion {pub fn arm(_:u32){}}}
 unsafe fn rd16(_: *const u16)->u16 {0}
 unsafe fn shake_arm(){}
 unsafe fn render_page(_:usize)->i32 {0}
+// ui::chaos_on_resume 现在经 page_known/page_of 分发(插件页引入后统一入口),
+// 而不是直接索引 PAGE_TABLE。harness 只装了 1 个页, 页号 0 视为已知。
+// 长度写死 1: PAGES 是 static mut, 在 const fn 里读它会被判 unsafe(E0133)。
+const PAGE_COUNT:usize=1;
+const fn page_known(pid:usize)->bool {pid<PAGE_COUNT}
+unsafe fn page_of(pid:usize)->&'static Page {&PAGE_TABLE[if pid<PAGE_COUNT {pid} else {0}]}
 unsafe fn page_is_live(_:usize)->bool {true}
 unsafe fn page_rows_ptr(_:usize)->*const u32 {core::ptr::addr_of!(ROWS).cast()}
 // The only native raw-object read in the tick is CPU row + ROW_SUB_LB.

@@ -18,7 +18,13 @@ static uint32_t cc_default_params[BP_COUNT]=BP_DEFAULTS;
 #define CC_PARAM(i) cc_default_params[i]
 #define CC_PARAM_EPOCH() 1u
 #endif
+#ifndef CC_ATLAS_PIXELS
 static uint32_t cc_atlas[CC_ATLAS_W*CC_ATLAS_H] __attribute__((aligned(64)));
+#define CC_ATLAS_PIXELS cc_atlas
+#endif
+#ifndef P67_BLUR_OUTPUT_BUTTONS
+#define P67_BLUR_OUTPUT_BUTTONS(index) (p67_blur_native_outputs[index].buttons)
+#endif
 static uint32_t cc_atlas_source,cc_atlas_params,cc_atlas_serial,cc_frame_updates,cc_last_capture;
 static unsigned cc_atlas_ready;
 #ifndef CC_INTERACTION_BUSY
@@ -122,7 +128,7 @@ static int cc_source(struct cc_pixels *pixels,uint32_t *stamp) {
     for(unsigned i=0;i<2;++i) {
         struct p67_blur_native_output *out=&p67_blur_native_outputs[i];
         if(out->descriptor!=p67_blur_source || out->retired) continue;
-        *pixels=(struct cc_pixels){out->buttons,84,120,84*3,sizeof(out->buttons)};
+        *pixels=(struct cc_pixels){P67_BLUR_OUTPUT_BUTTONS(i),84,120,84*3,sizeof(P67_BLUR_OUTPUT_BUTTONS(i))};
         *stamp=p67_blur_publishes;
         return 1;
     }
@@ -203,6 +209,8 @@ static void cc_update_pixels(int frame) {
         }
     }
     if(!cc_wanted() || !cc_awake() || !root || !cc_source(&source,&stamp)) return;
+    uint32_t *atlas=CC_ATLAS_PIXELS;
+    if(!atlas) return;
     int atlas_dirty=!cc_atlas_ready || cc_atlas_source!=stamp || cc_atlas_params!=CC_PARAM_EPOCH();
     uint32_t changed[CC_BUTTON_LIMIT]={0},generations[CC_BUTTON_LIMIT]={0};
     unsigned visible=0,flushed=0;
@@ -238,7 +246,7 @@ static void cc_update_pixels(int frame) {
         if(atlas_dirty) {
             struct chaos_blur_color style={CC_PARAM(BP_BUTTON_BRIGHTNESS),CC_PARAM(BP_BUTTON_SATURATION),CC_PARAM(BP_BUTTON_CONTRAST),
                 CC_PARAM(BP_BUTTON_TINT),CC_PARAM(BP_BUTTON_RED),CC_PARAM(BP_BUTTON_GREEN),CC_PARAM(BP_BUTTON_BLUE)};
-            if(!cc_build_atlas_styled(&source,cc_atlas,&style)) {++cc_failures;break;}
+            if(!cc_build_atlas_styled(&source,atlas,&style)) {++cc_failures;break;}
             cc_atlas_source=stamp;cc_atlas_params=CC_PARAM_EPOCH();++cc_atlas_serial;
             cc_atlas_ready=1;atlas_dirty=0;
         }
@@ -253,7 +261,7 @@ static void cc_update_pixels(int frame) {
         unsigned char *out;unsigned stride,size;
         if(!cc_buffer(b->image,tw,th,&out,&stride,&size) ||
            (shape && !cc_prepare_mask(out,tw,th,stride,size,radius/scale)) ||
-           !cc_copy_atlas(cc_atlas,out,tw,th,stride,size,area[0],area[1],scale)) {
+           !cc_copy_atlas(atlas,out,tw,th,stride,size,area[0],area[1],scale)) {
             b->ready=0;++cc_failures;continue;
         }
         if(shape) cc_sync(b->image);

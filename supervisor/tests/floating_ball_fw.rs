@@ -16,7 +16,7 @@ pub mod oflag {
 }
 #[path = "../src/fw_api/align.rs"]
 pub mod align;
-#[path = "../src/fw_api/floating_ball.rs"]
+#[path = "../../plugins/floating_ball/overlay.rs"]
 pub mod floating_ball;
 pub mod honeycomb {
     pub unsafe fn point(_: u32) -> crate::floating_ball::model::Point {

@@ -20,14 +20,14 @@ MAX_FILES=256
 NAME=re.compile(r'[A-Za-z0-9_]+\.bin\Z',re.ASCII)
 
 def launcher_stems():
-    source=(ROOT/'supervisor/src/icon_apply.rs').read_text()
+    source=(ROOT/'supervisor/src/icon_apply.rs').read_text(encoding='utf-8')
     block=source.split('const ICON_STEMS:',1)[1].split('= [',1)[1].split('];',1)[0]
     stems=re.findall(r'b"([a-z0-9_]+)"',block)
     if len(stems)!=38 or len(set(stems))!=38: raise ValueError('launcher stem ABI changed')
     return stems
 
 def system_stems():
-    return set(re.findall(r'stem: b"([a-zA-Z0-9_]+)"',(ROOT/'supervisor/src/res_hook.rs').read_text()))
+    return set(re.findall(r'stem: b"([a-zA-Z0-9_]+)"',(ROOT/'supervisor/src/res_hook.rs').read_text(encoding='utf-8')))
 
 def validate_animation(data):
     if len(data)<1084 or len(data)>MAX_ANIMATION: raise ValueError('animation must fit within 1 MiB')
@@ -131,7 +131,7 @@ def collect(assets):
 
 def delivery_lua(name,title):
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,12}',name,re.ASCII): raise ValueError('pack name must be 1..12 ASCII letters/digits/_/-')
-    source=(ROOT/'installer/icon_pack.lua').read_text()
+    source=(ROOT/'installer/icon_pack.lua').read_text(encoding='utf-8')
     for marker,value in [('__PACK_NAME__',name),('__PACK_TITLE__',title)]:
         if source.count('"'+marker+'"')!=1: raise ValueError('invalid Lua template marker')
         source=source.replace('"'+marker+'"',json.dumps(value,ensure_ascii=False))

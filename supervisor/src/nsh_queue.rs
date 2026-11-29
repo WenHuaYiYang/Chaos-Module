@@ -3,7 +3,8 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-pub(super) struct Spsc<const N: usize> {
+#[repr(C)]
+pub(crate) struct Spsc<const N: usize> {
     bytes: UnsafeCell<[u8; N]>,
     head: AtomicUsize,
     tail: AtomicUsize,
@@ -36,12 +37,12 @@ mod tests {
 // Every storage operation is unsafe and explicitly requires one role owner.
 unsafe impl<const N: usize> Sync for Spsc<N> {}
 impl<const N: usize> Spsc<N> {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         assert!(N != 0 && N.is_power_of_two());
         Self { bytes: UnsafeCell::new([0; N]), head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
     }
     /// Caller is the sole producer. The consumer may run concurrently.
-    pub(super) unsafe fn push_all(&self, bytes: &[u8]) -> bool {
+    pub(crate) unsafe fn push_all(&self, bytes: &[u8]) -> bool {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if bytes.len() > N - head.wrapping_sub(tail) { return false; }
@@ -49,7 +50,7 @@ impl<const N: usize> Spsc<N> {
         true
     }
     /// Caller is the sole producer. The consumer may run concurrently.
-    pub(super) unsafe fn push_some(&self, bytes: &[u8]) -> usize {
+    pub(crate) unsafe fn push_some(&self, bytes: &[u8]) -> usize {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         let count = bytes.len().min(N - head.wrapping_sub(tail));
@@ -65,7 +66,7 @@ impl<const N: usize> Spsc<N> {
         self.head.store(head.wrapping_add(bytes.len()), Ordering::Release);
     }
     /// Caller is the sole consumer. The producer may run concurrently.
-    pub(super) unsafe fn pop(&self, out: &mut [u8]) -> usize {
+    pub(crate) unsafe fn pop(&self, out: &mut [u8]) -> usize {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
         let count = out.len().min(head.wrapping_sub(tail));
@@ -79,7 +80,7 @@ impl<const N: usize> Spsc<N> {
     }
     /// Both roles must be quiescent. The backend's final-state Acquire and
     /// next-request Release/Acquire handoff provide this at session restart.
-    pub(super) unsafe fn reset_quiescent(&self) {
+    pub(crate) unsafe fn reset_quiescent(&self) {
         self.head.store(0, Ordering::Relaxed);
         self.tail.store(0, Ordering::Relaxed);
     }

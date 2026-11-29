@@ -5,6 +5,9 @@
 //! 消费在主定时器(lv_timer 上下文, 销毁/重建对象树安全): 每拍最多消费一个页,
 //! 前台页优先, 其余请求按页号保留到后续的拍。
 //!
+//! 位图容量按 `TOTAL_PAGES`（内置页 + 插件页）分配。此前是 `PAGE_COUNT`，
+//! 插件页（62..69）的 `mark` 会被直接丢弃 —— 插件点完开关页面永远不刷新。
+//!
 //! epoch: 每次整页重建自增。页面 tick 里做原地写行(row_update)之前可以比对
 //! epoch, 识别"句柄是重建前的旧树"这类竞态 —— 行句柄在重建开头统一清零,
 //! epoch 是这层保护之外的兜底。
@@ -15,9 +18,12 @@ use crate::*;
 pub(crate) const D_FULL: u8 = 0;
 pub(crate) const D_VALUES: u8 = 1;
 
-static mut DIRTY: [u32; 2] = [0; 2];      // bit i = 页 i 有待消费请求
-static mut DIRTY_FULL: [u32; 2] = [0; 2]; // bit i = 页 i 挂的是整页重建(Full 盖过 Values)
-static mut EPOCH: [u16; PAGE_COUNT] = [0; PAGE_COUNT];
+/// 位图字数。`TOTAL_PAGES` 目前是 70，两字（64 位）不够，按 up 取整算。
+const WORDS: usize = (crate::state::TOTAL_PAGES + 31) / 32;
+
+static mut DIRTY: [u32; WORDS] = [0; WORDS];      // bit i = 页 i 有待消费请求
+static mut DIRTY_FULL: [u32; WORDS] = [0; WORDS]; // bit i = 页 i 挂的是整页重建(Full 盖过 Values)
+static mut EPOCH: [u16; crate::state::TOTAL_PAGES] = [0; crate::state::TOTAL_PAGES];
 
 #[inline(always)]
 fn bitw(pid: usize) -> (usize, u32) { (pid >> 5, 1u32 << (pid & 31)) }
@@ -26,7 +32,7 @@ fn bitw(pid: usize) -> (usize, u32) { (pid >> 5, 1u32 << (pid & 31)) }
 /// pid 越界一律丢弃(与旧 render_req 的行为一致)。
 pub(crate) fn mark(pid: u32, kind: u8) {
     let pid = pid as usize;
-    if pid >= PAGE_COUNT { return; }
+    if pid >= crate::state::TOTAL_PAGES { return; }
     unsafe {
         let (w, b) = bitw(pid);
         st_wr!(DIRTY[w], st_rd!(DIRTY[w]) | b);
@@ -38,7 +44,14 @@ pub(crate) fn mark(pid: u32, kind: u8) {
 
 /// 还有没有待消费的刷新请求(节拍自适应用: 有请求就保持快节拍)。
 pub(crate) fn any_pending() -> bool {
-    unsafe { (st_rd!(DIRTY[0]) | st_rd!(DIRTY[1])) != 0 }
+    unsafe {
+        let mut i = 0usize;
+        while i < WORDS {
+            if st_rd!(DIRTY[i]) != 0 { return true; }
+            i += 1;
+        }
+        false
+    }
 }
 
 /// 消费一个请求: 前台页优先, 其余按页号升序保留到后续的拍。
@@ -49,7 +62,7 @@ pub(crate) fn take_next() -> Option<(u32, u8)> {
         let mut pass = 0usize;   // 0 = 只看前台页, 1 = 扫其余页号
         while pass < 2 {
             let mut pid = if pass == 0 { fg } else { 0 };
-            while pid < PAGE_COUNT {
+            while pid < crate::state::TOTAL_PAGES {
                 if pass == 0 || pid != fg {
                     let (w, b) = bitw(pid);
                     if st_rd!(DIRTY[w]) & b != 0 {
@@ -74,14 +87,14 @@ pub(crate) fn take_next() -> Option<(u32, u8)> {
 #[allow(dead_code)]
 pub(crate) fn epoch_of(pid: u32) -> u16 {
     let pid = pid as usize;
-    if pid >= PAGE_COUNT { return 0; }
+    if pid >= crate::state::TOTAL_PAGES { return 0; }
     unsafe { read_volatile(core::ptr::addr_of!(EPOCH[pid])) }
 }
 
 /// 整页重建完成后自增(框架在 render_page 建树成功时调用)。
 pub(crate) fn bump(pid: u32) {
     let pid = pid as usize;
-    if pid >= PAGE_COUNT { return; }
+    if pid >= crate::state::TOTAL_PAGES { return; }
     unsafe {
         let p = core::ptr::addr_of_mut!(EPOCH[pid]);
         write_volatile(p, read_volatile(p).wrapping_add(1));

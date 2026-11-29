@@ -11,6 +11,12 @@
 static uint32_t chaos_v2_params[BP_COUNT]=BP_DEFAULTS;
 static unsigned chaos_corona_enabled=1,chaos_v2_algorithm=1,awake=1,p67_blur_pending;
 static uint32_t now_ms,chaos_v2_background_last_capture,p67_blur_allowed_entries;
+/* chaos_v2_background_refresh() 还会读这几项: 失败退避时间戳, 以及「同一场景
+ * 不重复抓帧」的缓存 (chaos_v2_scene_id/last + valid)。生产里它们是 corona_blur.c
+ * 的 file-static, 被抽出来单独编译时必须由 harness 提供, 否则链接/编译期就报
+ * undeclared identifier。默认全 0 = 不退避、场景缓存未生效, 与本 harness 断言一致。 */
+static uint32_t chaos_v2_scene_id,chaos_v2_scene_last,chaos_v2_backoff_until;
+static unsigned chaos_v2_scene_valid;
 static unsigned p67_wake_pending,requests,draws,opacity;
 static char p67_path[2][RH_PATH];static unsigned p67_path_index;
 struct surface {char path[RH_PATH];};static struct surface p67_surfaces[3];

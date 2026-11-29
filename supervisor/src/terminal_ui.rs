@@ -11,20 +11,56 @@ pub(crate) static PAGE: TerminalPage = TerminalPage;
 static mut OUTPUT_LABEL: u32 = 0;
 static mut OUTPUT_BOX: u32 = 0;
 static mut OUTPUT_LINES: [u32; model::PAGE_LINES] = [0; model::PAGE_LINES];
-static mut LAST_LINES: [[u8; model::LINE_BYTES + 1]; model::PAGE_LINES] = [[0; model::LINE_BYTES + 1]; model::PAGE_LINES];
 static mut TILES: [u32; 10] = [0; 10];
 static mut HINT_LABEL: u32 = 0;
 static mut LAST_PITCH: u32 = 0;
 static mut STATUS_LABEL: u32 = 0;
-static mut MODEL: model::Model = model::Model::new();
-static mut RX: [u8; 256] = [0; 256];
-static mut OUTPUT: [u8; model::PAGE_BYTES] = [0; model::PAGE_BYTES];
-static mut LAST_OUTPUT: [u8; model::PAGE_BYTES] = [0; model::PAGE_BYTES];
 static mut STATUS: [u8; 128] = [0; 128];
 static mut LAST_STATUS: [u8; 128] = [0; 128];
 static mut OLDER_LINES: usize = 0;
 static mut LOCAL_ERROR: i32 = 0;
 static mut FORCE_PAINT: bool = true;
+
+
+#[repr(C)]
+pub(crate) struct Transcript {
+    model: model::Model,
+    rx: [u8; 256],
+    output: [u8; model::PAGE_BYTES],
+    last_output: [u8; model::PAGE_BYTES],
+    last_lines: [[u8; model::LINE_BYTES + 1]; model::PAGE_LINES],
+}
+
+#[cfg(not(target_arch = "arm"))]
+static mut HOST_TRANSCRIPT: Transcript = Transcript {
+    model: model::Model::new(),
+    rx: [0; 256],
+    output: [0; model::PAGE_BYTES],
+    last_output: [0; model::PAGE_BYTES],
+    last_lines: [[0; model::LINE_BYTES + 1]; model::PAGE_LINES],
+};
+
+fn transcript() -> *mut Transcript {
+    #[cfg(target_arch = "arm")]
+    { crate::nsh_memory::transcript().map_or(core::ptr::null_mut(), |state| state.as_ptr()) }
+    #[cfg(not(target_arch = "arm"))]
+    { core::ptr::addr_of_mut!(HOST_TRANSCRIPT) }
+}
+
+pub(crate) fn available() -> bool { !transcript().is_null() }
+
+#[cfg(target_arch = "arm")]
+pub(crate) unsafe fn provider_changed() {
+    if let Some(mut state) = crate::nsh_memory::transcript() {
+        state.as_mut().model.clear();
+    }
+    LOCAL_ERROR = 0;
+    OLDER_LINES = 0;
+    forget_ui();
+    for pid in [crate::page::Pid::Home as u32, PAGE_PID, crate::page::Pid::AndroidPermissions as u32] {
+        if page_is_live(pid as usize) { render_req(pid); }
+    }
+}
 
 pub(crate) unsafe fn forget_ui() {
     OUTPUT_LABEL = 0;
@@ -42,6 +78,8 @@ fn state_text() -> &'static str {
         crate::nsh::State::Idle => "未启动",
         crate::nsh::State::Starting => "启动中",
         crate::nsh::State::Running => "运行中",
+        #[cfg(target_arch = "arm")]
+        crate::nsh::State::Stopping => "正在关闭",
         crate::nsh::State::Exited => "已退出",
         crate::nsh::State::Failed => "启动/会话失败",
     }
@@ -67,13 +105,15 @@ unsafe fn send(bytes: &[u8]) -> bool {
 }
 
 pub(crate) unsafe fn send_control(code: u8) -> bool {
+    if transcript().is_null() { return false; }
     if !matches!(code, 3 | 9 | 10) { LOCAL_ERROR = -22; return false; }
     send(&[code])
 }
 
 unsafe fn start() -> bool {
-    // UI guard in addition to the backend guard: no second worker/session.
     if matches!(crate::nsh::state(), crate::nsh::State::Starting | crate::nsh::State::Running) {
+        #[cfg(target_arch = "arm")]
+        if !crate::nsh::binding_current() { LOCAL_ERROR = -16; return false; }
         return true;
     }
     match crate::nsh::start() {
@@ -83,6 +123,7 @@ unsafe fn start() -> bool {
 }
 
 pub(crate) unsafe fn submit_command(input: *const u8) -> bool {
+    if transcript().is_null() { return false; }
     if input.is_null() { LOCAL_ERROR = -22; return false; }
     let mut command = [0u8; 256];
     let mut n = 0;
@@ -113,16 +154,18 @@ pub(crate) unsafe fn busy() -> bool {
 }
 
 pub(crate) unsafe fn poll_output() {
-    let before = MODEL.newlines;
+    let state = transcript();
+    if state.is_null() { return; }
+    let before = (*state).model.newlines;
     for _ in 0..8 {
-        let got = crate::nsh::receive(&mut RX);
+        let got = crate::nsh::receive(&mut (*state).rx);
         if got == 0 { break; }
-        MODEL.feed(&RX[..got.min(RX.len())]);
+        (*state).model.feed(&(&(*state).rx)[..got.min((*state).rx.len())]);
     }
     // Keep the same historical lines visible while fresh output arrives.
     if OLDER_LINES != 0 {
-        OLDER_LINES = OLDER_LINES.saturating_add(MODEL.newlines.wrapping_sub(before) as usize)
-            .min(MODEL.max_offset());
+        OLDER_LINES = OLDER_LINES.saturating_add((*state).model.newlines.wrapping_sub(before) as usize)
+            .min((*state).model.max_offset());
     }
 }
 
@@ -159,29 +202,32 @@ unsafe fn relayout() {
 }
 
 unsafe fn paint_lines() {
+    let state = transcript();
+    if state.is_null() { return; }
     let mut offset = 0;
     for i in 0..model::PAGE_LINES {
         let mut line = [0u8; model::LINE_BYTES + 1];
         let mut n = 0;
-        while OUTPUT[offset] != 0 && OUTPUT[offset] != b'\n' {
-            line[n] = OUTPUT[offset];
+        while (*state).output[offset] != 0 && (*state).output[offset] != b'\n' {
+            line[n] = (*state).output[offset];
             n += 1;
             offset += 1;
         }
-        if OUTPUT[offset] == b'\n' { offset += 1; }
-        if FORCE_PAINT || line != LAST_LINES[i] {
+        if (*state).output[offset] == b'\n' { offset += 1; }
+        if FORCE_PAINT || line != (*state).last_lines[i] {
             fw_api::label_set_text(OUTPUT_LINES[i], line.as_ptr());
-            LAST_LINES[i] = line;
+            (*state).last_lines[i] = line;
         }
     }
 }
 
 unsafe fn refresh() {
     poll_output();
-    if !visible() { return; }
-    OLDER_LINES = OLDER_LINES.min(MODEL.max_offset());
-    OUTPUT.fill(0);
-    MODEL.page(OLDER_LINES, &mut OUTPUT);
+    if !visible() || transcript().is_null() { return; }
+    let state = transcript();
+    OLDER_LINES = OLDER_LINES.min((*state).model.max_offset());
+    (*state).output.fill(0);
+    (*state).model.page(OLDER_LINES, &mut (*state).output);
     STATUS.fill(0);
     let mut w = Text { out: &mut STATUS, len: 0 };
     let _ = write!(w, "{} · {}", state_text(), if OLDER_LINES == 0 { "最新输出" } else { "历史输出" });
@@ -191,9 +237,9 @@ unsafe fn refresh() {
     if safe_ptr(OUTPUT_LABEL) && safe_ptr(OUTPUT_BOX) {
         relayout();
     }
-    if OUTPUT_LINES.iter().all(|&p| safe_ptr(p)) && (FORCE_PAINT || OUTPUT != LAST_OUTPUT) {
+    if OUTPUT_LINES.iter().all(|&p| safe_ptr(p)) && (FORCE_PAINT || (*state).output != (*state).last_output) {
         paint_lines();
-        LAST_OUTPUT.copy_from_slice(&OUTPUT);
+        (*state).last_output.copy_from_slice(&(*state).output);
     }
     if safe_ptr(STATUS_LABEL) && (FORCE_PAINT || STATUS != LAST_STATUS) {
         fw_api::label_set_text(STATUS_LABEL, STATUS.as_ptr());
@@ -229,6 +275,12 @@ impl crate::page::Page for TerminalPage {
     fn render(&self, ctx: &PageCtx) -> PageResult {
         unsafe {
             forget_ui();
+            #[cfg(target_arch = "arm")]
+            if transcript().is_null() {
+                crate::page::kit::section::note_label(ctx.content, ctx.title,
+                    "请在同步器「官方插件」中安装或启用 NSH 终端。\0".as_bytes());
+                return Ok(());
+            }
             STATUS_LABEL = fw_api::label_create(ctx.content);
             if STATUS_LABEL == 0 { return Err(PageError::RowFailed(0)); }
             fw_api::style_apply(STATUS_LABEL, FW_STYLE_HR_NAME, 255, 0);
@@ -269,15 +321,16 @@ impl crate::page::Page for TerminalPage {
 
     fn on_click(&self, idx: usize) {
         unsafe {
-            if !visible() { return; }
+            if !visible() || transcript().is_null() { return; }
+            let state = transcript();
             match idx {
                 0 => { crate::keyboard::open(core::ptr::null(), crate::keyboard::Completion::NshCommand); return; }
                 1 => { let _ = start(); }
-                2 => { MODEL.clear(); OLDER_LINES = 0; }
+                2 => { (*state).model.clear(); OLDER_LINES = 0; }
                 3 => { let _ = send_control(3); }
                 4 => { let _ = send(b"exit\n"); }
                 5 => { nav_back(); return; }
-                6 => { OLDER_LINES = (OLDER_LINES + model::PAGE_LINES).min(MODEL.max_offset()); }
+                6 => { OLDER_LINES = (OLDER_LINES + model::PAGE_LINES).min((*state).model.max_offset()); }
                 7 => { OLDER_LINES = OLDER_LINES.saturating_sub(model::PAGE_LINES); }
                 8 => { let _ = send_control(10); }
                 9 => { OLDER_LINES = 0; }
@@ -286,7 +339,7 @@ impl crate::page::Page for TerminalPage {
             refresh();
         }
     }
-    fn needs_tick(&self) -> bool { true }
+    fn needs_tick(&self) -> bool { available() }
     fn tick(&self) { unsafe { refresh(); } }
 }
 

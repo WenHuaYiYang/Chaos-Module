@@ -443,6 +443,26 @@
       "verification_level": "STATIC_RECOVERED"
     },
     {
+      "address": "0x0C1E4565",
+      "evidence": {
+        "approval_state": "APPROVED",
+        "evidence_ids": [
+          "EVID-VFS-3.101.043-001"
+        ],
+        "policy": "native-full-trust",
+        "promotion": {},
+        "source": "已在生产代码中使用（supervisor/bridge/chaos_io.c、fw_api/fwaddr.rs）；本次用 capstone 反汇编逐条核对语义后登记。依据：取 DIR 里的 fd -> close，再 heap_free(DIR)，返回 close 结果",
+        "source_symbol_id": "xiaomi-band-10-pro-3.101.043.closedir"
+      },
+      "identifier": "CLOSEDIR",
+      "instruction_set": "thumb",
+      "kind": "function",
+      "name": "closedir",
+      "prototype": "int(void *)",
+      "review": "exact-target-reviewed",
+      "verification_level": "STATIC_RECOVERED"
+    },
+    {
       "address": "0x20126738",
       "evidence": {
         "approval_state": "APPROVED",
@@ -705,6 +725,26 @@
       "kind": "function",
       "name": "gethostbyname_r",
       "prototype": "int(const char *, void *, char *, size_t, int *, int)",
+      "review": "exact-target-reviewed",
+      "verification_level": "STATIC_RECOVERED"
+    },
+    {
+      "address": "0x0C1E45BD",
+      "evidence": {
+        "approval_state": "APPROVED",
+        "evidence_ids": [
+          "EVID-VFS-3.101.043-001"
+        ],
+        "policy": "native-full-trust",
+        "promotion": {},
+        "source": "已在生产代码中使用（supervisor/bridge/chaos_io.c、fw_api/fwaddr.rs）；本次用 capstone 反汇编逐条核对语义后登记。依据：取当前任务 errno 槽（+0x3c 偏移），chaos_io.c 的 neg_errno 在用",
+        "source_symbol_id": "xiaomi-band-10-pro-3.101.043.get_errno_ptr"
+      },
+      "identifier": "GET_ERRNO_PTR",
+      "instruction_set": "thumb",
+      "kind": "function",
+      "name": "get_errno_ptr",
+      "prototype": "int *(void)",
       "review": "exact-target-reviewed",
       "verification_level": "STATIC_RECOVERED"
     },
@@ -2070,6 +2110,26 @@
       "verification_level": "STATIC_RECOVERED"
     },
     {
+      "address": "0x0C1D05E9",
+      "evidence": {
+        "approval_state": "APPROVED",
+        "evidence_ids": [
+          "EVID-VFS-3.101.043-001"
+        ],
+        "policy": "native-full-trust",
+        "promotion": {},
+        "source": "已在生产代码中使用（supervisor/bridge/chaos_io.c、fw_api/fwaddr.rs）；本次用 capstone 反汇编逐条核对语义后登记。依据：构造内部参数块后调 VFS 建目录入口，与 RENAME 同层",
+        "source_symbol_id": "xiaomi-band-10-pro-3.101.043.mkdir"
+      },
+      "identifier": "MKDIR",
+      "instruction_set": "thumb",
+      "kind": "function",
+      "name": "mkdir",
+      "prototype": "int(const char *, uint32_t)",
+      "review": "exact-target-reviewed",
+      "verification_level": "STATIC_RECOVERED"
+    },
+    {
       "address": "0x0C203A69",
       "evidence": {
         "approval_state": "APPROVED",
@@ -2190,6 +2250,26 @@
       "kind": "function",
       "name": "open",
       "prototype": "int(const char *, int, ...)",
+      "review": "exact-target-reviewed",
+      "verification_level": "STATIC_RECOVERED"
+    },
+    {
+      "address": "0x0C1E4529",
+      "evidence": {
+        "approval_state": "APPROVED",
+        "evidence_ids": [
+          "EVID-VFS-3.101.043-001"
+        ],
+        "policy": "native-full-trust",
+        "promotion": {},
+        "source": "已在生产代码中使用（supervisor/bridge/chaos_io.c、fw_api/fwaddr.rs）；本次用 capstone 反汇编逐条核对语义后登记。依据：malloc(0x68) 建 DIR，内部调 open；失败返回 NULL —— 标准 opendir 形状",
+        "source_symbol_id": "xiaomi-band-10-pro-3.101.043.opendir"
+      },
+      "identifier": "OPENDIR",
+      "instruction_set": "thumb",
+      "kind": "function",
+      "name": "opendir",
+      "prototype": "void *(const char *)",
       "review": "exact-target-reviewed",
       "verification_level": "STATIC_RECOVERED"
     },
@@ -2337,6 +2417,26 @@
       "verification_level": "STATIC_RECOVERED"
     },
     {
+      "address": "0x0C1E4591",
+      "evidence": {
+        "approval_state": "APPROVED",
+        "evidence_ids": [
+          "EVID-VFS-3.101.043-001"
+        ],
+        "policy": "native-full-trust",
+        "promotion": {},
+        "source": "已在生产代码中使用（supervisor/bridge/chaos_io.c、fw_api/fwaddr.rs）；本次用 capstone 反汇编逐条核对语义后登记。依据：从 DIR 取 fd，read(.., 0x62) 读一条 dirent(98B)，>0 返回条目指针",
+        "source_symbol_id": "xiaomi-band-10-pro-3.101.043.readdir"
+      },
+      "identifier": "READDIR",
+      "instruction_set": "thumb",
+      "kind": "function",
+      "name": "readdir",
+      "prototype": "void *(void *)",
+      "review": "exact-target-reviewed",
+      "verification_level": "STATIC_RECOVERED"
+    },
+    {
       "address": "0x0C1FD571",
       "evidence": {
         "approval_state": "APPROVED",
@@ -2396,6 +2496,26 @@
       "kind": "function",
       "name": "register_driver",
       "prototype": "int(const char *, const void *, uint32_t, void *)",
+      "review": "exact-target-reviewed",
+      "verification_level": "STATIC_RECOVERED"
+    },
+    {
+      "address": "0x0C1EABE1",
+      "evidence": {
+        "approval_state": "APPROVED",
+        "evidence_ids": [
+          "EVID-VFS-3.101.043-001"
+        ],
+        "policy": "native-full-trust",
+        "promotion": {},
+        "source": "已在生产代码中使用（supervisor/bridge/chaos_io.c、fw_api/fwaddr.rs）；本次用 capstone 反汇编逐条核对语义后登记。依据：VFS 删除入口，chaos_io.c 的 cc_io_remove 在用",
+        "source_symbol_id": "xiaomi-band-10-pro-3.101.043.remove"
+      },
+      "identifier": "REMOVE",
+      "instruction_set": "thumb",
+      "kind": "function",
+      "name": "remove",
+      "prototype": "int(const char *)",
       "review": "exact-target-reviewed",
       "verification_level": "STATIC_RECOVERED"
     },
@@ -2652,6 +2772,26 @@
       "verification_level": "STATIC_RECOVERED"
     },
     {
+      "address": "0x0C1D1E9D",
+      "evidence": {
+        "approval_state": "APPROVED",
+        "evidence_ids": [
+          "EVID-VFS-3.101.043-001"
+        ],
+        "policy": "native-full-trust",
+        "promotion": {},
+        "source": "已在生产代码中使用（supervisor/bridge/chaos_io.c、fw_api/fwaddr.rs）；本次用 capstone 反汇编逐条核对语义后登记。依据：VFS 层 stat 入口，chaos_io.c 的 cc_io_stat 已在用",
+        "source_symbol_id": "xiaomi-band-10-pro-3.101.043.stat"
+      },
+      "identifier": "STAT",
+      "instruction_set": "thumb",
+      "kind": "function",
+      "name": "stat",
+      "prototype": "int(const char *, void *)",
+      "review": "exact-target-reviewed",
+      "verification_level": "STATIC_RECOVERED"
+    },
+    {
       "address": "0x2010D054",
       "evidence": {
         "approval_state": "APPROVED",
@@ -2763,6 +2903,26 @@
       "kind": "global",
       "name": "style_misans_regular_24",
       "prototype": "void *",
+      "review": "exact-target-reviewed",
+      "verification_level": "STATIC_RECOVERED"
+    },
+    {
+      "address": "0x0C209771",
+      "evidence": {
+        "approval_state": "APPROVED",
+        "evidence_ids": [
+          "EVID-VFS-3.101.043-001"
+        ],
+        "policy": "native-full-trust",
+        "promotion": {},
+        "source": "已在生产代码中使用（supervisor/bridge/chaos_io.c、fw_api/fwaddr.rs）；本次用 capstone 反汇编逐条核对语义后登记。依据：posix_spawn 主入口：push{r4-r11,lr} + malloc(0x4e8) 建任务，fwaddr::NSH_TASK_SPAWN 已在用",
+        "source_symbol_id": "xiaomi-band-10-pro-3.101.043.task_spawn"
+      },
+      "identifier": "TASK_SPAWN",
+      "instruction_set": "thumb",
+      "kind": "function",
+      "name": "task_spawn",
+      "prototype": "int(const char *, int(*)(int,char**), void *, void *)",
       "review": "exact-target-reviewed",
       "verification_level": "STATIC_RECOVERED"
     },

@@ -34,6 +34,9 @@ jobs:
           python3 tools/test_gyro_pointer.py
           sh tools/test_keyboard.sh
 
+      - name: Test plugin host conventions and bytecode VM
+        run: python3 tools/test_plugin.py
+
       - name: Test honeycomb geometry and controller
         run: python3 tools/test_honeycomb.py
 

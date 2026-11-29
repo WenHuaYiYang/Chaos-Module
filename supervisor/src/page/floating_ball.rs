@@ -32,7 +32,7 @@ unsafe fn cycle_opacity() {
     ball::update(c);
     // 原地刷新本行(有副标题的行 update 必须重传文本, 否则副标题被固件洗掉)。
     let pid = st_rd!(FG_PAGE) as usize;
-    if pid <= MAX_PID {
+    if page_known(pid) {
         let r = read_volatile(page_rows_ptr(pid).add(2));
         if r != 0 {
             fw_api::row_update(r, fw_api::NONE_PTR, "透明度\0".as_bytes().as_ptr(),

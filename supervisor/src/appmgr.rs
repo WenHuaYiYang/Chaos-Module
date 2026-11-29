@@ -88,8 +88,83 @@ const KEEP_PATH: &[u8] = b"/data/chaos/appmgr_keep.bin\0";
 const KEEP_MAGIC: [u8; 4] = *b"KH01";
 const KEEP_TOTAL: usize = 4 + APP_MAX * PKG_CAP;
 pub(crate) const APPLY_CFG: &[u8] = b"/data/chaos/appmgr_apply.cfg\0";
+// The optional editing workspace contains the large, reusable parse and UI
+// buffers. Compatibility maintenance can borrow temporary storage for older
+// devices with a saved hidden-app list.
+#[repr(C)]
+struct Workspace {
+    mig_buf: [[u8; PKG_CAP]; APP_MAX],
+    e_pkg: [[u8; 44]; APP_MAX],
+    e_name: [[u8; 32]; APP_MAX],
+    e_off: [u32; APP_MAX],
+    e_len: [u32; APP_MAX],
+    e_src: [u8; APP_MAX],
+    e_ver: [[u8; 24]; APP_MAX],
+    e_icon: [[u8; 32]; APP_MAX],
+    e_lock: [u8; APP_MAX],
+    e_dup: [u8; APP_MAX],
+    batch_pkg: [[u8; 44]; APP_MAX],
+    batch_lock: [u8; APP_MAX],
+    reg_buf: [u8; REG_CAP],
+    obj_buf: [u8; OBJ_CAP],
+    snap: [[u8; PKG_CAP]; APP_MAX],
+    d_verbuf: [u8; 3000],
+    del_pkg: [[u8; PKG_CAP]; APP_MAX],
+}
+
+#[cfg(target_arch = "arm")]
+const _: () = assert!(core::mem::size_of::<Workspace>() == 90_552);
+#[cfg(target_arch = "arm")]
+static PROVIDER: crate::plugin_workspace::Provider<Workspace> =
+    crate::plugin_workspace::Provider::new(b"app-manager", 0x414D_0001);
+#[cfg(not(target_arch = "arm"))]
+static mut HOST_WORKSPACE: Workspace = unsafe { core::mem::zeroed() };
+static mut COMPATIBILITY_WORKSPACE: *mut Workspace = core::ptr::null_mut();
+
+pub(crate) fn enabled() -> bool {
+    #[cfg(target_arch = "arm")]
+    { PROVIDER.get().is_some() }
+    #[cfg(not(target_arch = "arm"))]
+    { true }
+}
+
+/// All callers are on the UI owner. Page handlers require an attached module,
+/// and legacy hidden-app maintenance acquires a temporary workspace first.
+#[inline(always)]
+unsafe fn storage() -> *mut Workspace {
+    if !COMPATIBILITY_WORKSPACE.is_null() {
+        return COMPATIBILITY_WORKSPACE;
+    }
+    #[cfg(target_arch = "arm")]
+    { PROVIDER.get().map_or(core::ptr::null_mut(), |state| state.as_ptr()) }
+    #[cfg(not(target_arch = "arm"))]
+    { core::ptr::addr_of_mut!(HOST_WORKSPACE) }
+}
+
+#[cfg(target_arch = "arm")]
+pub(crate) unsafe fn sync_provider() {
+    let Some(old) = PROVIDER.sync() else { return; };
+    if let Some(old) = old {
+        // The mode selection is already on disk. Finish its migration even
+        // when a user disables the plugin before the next page tick.
+        COMPATIBILITY_WORKSPACE = old.as_ptr();
+        if mode_pending() { do_mode_apply(); }
+        detail::clear_pending();
+        COMPATIBILITY_WORKSPACE = core::ptr::null_mut();
+        REQ_OP = 0;
+        REQ_BATCH = 0;
+        REQ_EXCL = 0;
+        REQ_REAPPLY = 0;
+        MSG_KEEP = 0;
+        UI_ROWS = 0;
+    }
+    invalidate();
+    for page in [crate::page::Pid::Home, crate::page::Pid::AppMgr, crate::page::Pid::Detail, crate::page::Pid::Batch] {
+        if crate::page_is_live(page as usize) { crate::render_req(page as u32); }
+    }
+}
+
 static mut APPLY_LABEL: [u8; 48] = [0; 48];
-static mut MIG_BUF: [[u8; PKG_CAP]; APP_MAX] = [[0; PKG_CAP]; APP_MAX];
 static mut MIG_N: usize = 0;
 static mut REQ_MODE: u32 = 0;
 static mut MODE_BEFORE: u32 = 0; // 模式迁移失败时恢复用
@@ -108,17 +183,8 @@ static mut WATCH_BUSY: u32 = 0;
 static mut WATCH_CHG: u32 = 0;      // 注册表刚变过, 等安静一拍再统一重放
 
 // ===== 条目元数据(两份注册表合并; E_SRC 区分来源) =====
-pub(crate) static mut E_PKG: [[u8; 44]; APP_MAX] = [[0; 44]; APP_MAX];
-pub(crate) static mut E_NAME: [[u8; 32]; APP_MAX] = [[0; 32]; APP_MAX];
-static mut E_OFF: [u32; APP_MAX] = [0; APP_MAX]; // 对象在本次载入的 REG_BUF 内的起点
-static mut E_LEN: [u32; APP_MAX] = [0; APP_MAX];
-static mut E_SRC: [u8; APP_MAX] = [0; APP_MAX];  // 0=可见 1=隐藏
-static mut E_VER: [[u8; 24]; APP_MAX] = [[0; 24]; APP_MAX];   // 条目里的 versionName
-static mut E_ICON: [[u8; 32]; APP_MAX] = [[0; 32]; APP_MAX];  // 条目里的 icon 文件名
-static mut E_LOCK: [u8; APP_MAX] = [0; APP_MAX];
 // 同一包名在合并列表里重复出现(同文件重复, 或可见/隐藏各一份)时, 后面的标记为 1。
 // 页1/批量都跳过它们: 固件对重复条目会注册出两个桌面记录, 退出快应用时二次释放 -> 黑屏。
-static mut E_DUP: [u8; APP_MAX] = [0; APP_MAX];
 static mut DUP_N: usize = 0;
 pub(crate) static mut APP_N: usize = 0;
 static mut APP_LOADED: u32 = 0;
@@ -168,14 +234,12 @@ pub(crate) unsafe fn rows_ptr() -> *mut u32 { core::ptr::addr_of_mut!(APP_ROWS) 
 
 /// 条目行主标签(显示名)指针 —— E_NAME 是静态缓冲, 行控件可直接持有
 pub(crate) unsafe fn entry_primary(i: usize) -> *const u8 {
-    let p = core::ptr::addr_of!(E_NAME) as *const u8;
+    let p = core::ptr::addr_of!((*storage()).e_name) as *const u8;
     p.add(i * 32)
 }
 
 // ===== 批量操作队列(一键隐藏/显示全部; tick 消费) =====
 static mut REQ_BATCH: u32 = 0;                  // 0=无 1=全部隐藏 2=全部显示
-static mut BATCH_PKG: [[u8; 44]; APP_MAX] = [[0; 44]; APP_MAX];
-static mut BATCH_LOCK: [u8; APP_MAX] = [0; APP_MAX];  // 入队时的 locked 快照
 static mut BATCH_N: usize = 0;
 static mut BATCH_CURSOR: usize = 0;
 static mut BATCH_DONE: usize = 0;
@@ -196,7 +260,6 @@ static mut REG_SEEN: u32 = 0;       // 是否已建立基线
 static mut EXCL_MSG: [u8; 48] = [0; 48];
 
 // ===== 解析工作区 =====
-static mut REG_BUF: [u8; REG_CAP] = [0; REG_CAP];
 static mut REG_N: usize = 0;         // 本次载入字节数
 static mut HAVE_FILE: u32 = 0;       // 0=文件不存在(允许合成最小结构)
 static mut OVERSIZE: u32 = 0;        // 1=文件超过 REG_CAP
@@ -217,7 +280,6 @@ static mut TL_N: usize = 0;
 static mut SKIP_OFF: usize = usize::MAX;
 static mut SKIP_LEN: usize = 0;
 // 被搬运对象的原始字节
-static mut OBJ_BUF: [u8; OBJ_CAP] = [0; OBJ_CAP];
 static mut OBJ_N: usize = 0;
 
 // ===== 小工具 =====
@@ -254,14 +316,14 @@ pub(crate) unsafe fn msg() -> &'static [u8] {
 }
 
 pub(crate) unsafe fn pkg_ptr(i: usize) -> *const u8 {
-    let p = core::ptr::addr_of!(E_PKG) as *const u8;
+    let p = core::ptr::addr_of!((*storage()).e_pkg) as *const u8;
     p.add(i * 44)
 }
 
 /// 条目当前是否可见(复选框态: 勾 = 可见)
 pub(crate) unsafe fn visible(i: usize) -> bool {
     if i >= APP_N { return false; }
-    read_volatile((core::ptr::addr_of!(E_SRC) as *const u8).add(i)) == 0
+    read_volatile((core::ptr::addr_of!((*storage()).e_src) as *const u8).add(i)) == 0
 }
 
 pub(crate) unsafe fn invalidate() { APP_LOADED = 0; }
@@ -279,7 +341,7 @@ unsafe fn reg_sig() -> u32 {
     let mut acc = 0u32;
     let mut i = 0usize;
     while i < APP_N {
-        let p = (core::ptr::addr_of!(E_PKG) as *const u8).add(i * 44);
+        let p = (core::ptr::addr_of!((*storage()).e_pkg) as *const u8).add(i * 44);
         let mut h = 2166136261u32;   // FNV-1a
         let mut k = 0usize;
         while k < 43 {

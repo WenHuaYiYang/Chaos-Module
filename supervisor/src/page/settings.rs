@@ -299,7 +299,6 @@ static PALM_DEF: ToggleDef = ToggleDef {
 static SETTINGS_ROWS: &[RowModel] = &[
     RowModel::section("显示与交互\0".as_bytes()),
     RowModel::nav("亮度\0".as_bytes(), Pid::Bright as u32),
-    RowModel::nav("灵动点\0".as_bytes(), Pid::FloatingBall as u32),
     RowModel { label: "自动熄屏秒数\0".as_bytes(), sub: RowSub::None,
                kind: RowKind::Fn(crate::dimmer_timeout::open), trailing: 0, refresh: None },
     RowModel::nav("震动\0".as_bytes(), Pid::Vibrate as u32),
@@ -322,6 +321,8 @@ static SETTINGS_ROWS: &[RowModel] = &[
     RowModel::nav("缓存清理\0".as_bytes(), Pid::Cache as u32),
     RowModel::nav("日志级别设置\0".as_bytes(), Pid::LogLevel as u32),
     RowModel::nav("恢复fetch支持\0".as_bytes(), Pid::Fetch as u32),
+    RowModel { label: "管理原生插件\0".as_bytes(), sub: RowSub::None,
+               kind: RowKind::Fn(crate::page::plugin_list::open_native), trailing: 0, refresh: None },
 ];
 
 impl MenuSpec for SettingsPage {
@@ -336,12 +337,39 @@ impl Page for SettingsPage {
         unsafe {
             // 开机后第一次进设置页补一次方向；已经对齐过就是一次原子读。
             crate::screen_rotation::ensure_applied();
-            frame::build(self, ctx, ctx.title)
+            frame::build(self, ctx, ctx.title)?;
+            // 插件入口接在静态菜单之后。行是运行期才知道的，进不了 SETTINGS_ROWS
+            // （那张表是编译期切片），所以只能在这里补。
+            //
+            // 基准必须是**占槽行数**而不是 rows().len()：Section/Note 是纯 label、
+            // 不占槽。用数组长度 17 会让插件行从 17 槽开始建，而 build_row 的
+            // `slot < MAX_ROWS_PER_PAGE(24)` 守卫直接返回 0 —— 有插件时整段入口
+            // 一行都画不出来，错误还会被 render_page 的 `let _ =` 吞掉。
+            crate::plugin_menu::render_entries(ctx, kit::menu_slot_count(self))
         }
     }
-    fn is_switch_row(&self, idx: usize) -> bool { kit::menu_is_switch(self, idx) }
-    fn on_click(&self, idx: usize) { unsafe { kit::menu_click(self, idx) } }
-    fn on_switch(&self, idx: usize) { unsafe { kit::menu_switch(self, idx) } }
+    fn is_switch_row(&self, idx: usize) -> bool {
+        // 插件入口行都是导航行，不可能是开关：返回 false 让 CLICKED 正常派发，
+        // 不然点了没反应（开关行只认 VALUE_CHANGED）。
+        if idx >= kit::menu_slot_count(self) { return false; }
+        kit::menu_is_switch(self, idx)
+    }
+    fn on_click(&self, idx: usize) {
+        unsafe {
+            let base = kit::menu_slot_count(self);
+            if idx >= base {
+                crate::plugin_menu::click_entry(idx - base);
+                return;
+            }
+            kit::menu_click(self, idx)
+        }
+    }
+    fn on_switch(&self, idx: usize) {
+        unsafe {
+            if idx >= kit::menu_slot_count(self) { return; }
+            kit::menu_switch(self, idx)
+        }
+    }
 }
 
 // ===== 页19: 设置 -> 恢复 fetch 支持 =====

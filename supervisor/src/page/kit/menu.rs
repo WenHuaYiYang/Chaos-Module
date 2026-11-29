@@ -11,6 +11,8 @@ pub(crate) trait MenuSpec {
     fn rows(&self) -> &'static [RowModel];
     /// 第一个行槽号(默认 0; 主页这类"上面有自绘状态区"的页给 3)
     fn first_slot(&self) -> usize { 0 }
+    /// A hidden row keeps its event slot so other rows retain their targets.
+    fn row_visible(&self, _row: &RowModel) -> bool { true }
 }
 
 /// 副标签取值: 建行用。
@@ -30,6 +32,10 @@ pub(crate) unsafe fn menu_render<T: MenuSpec>(
     let mut prev = anchor;
     let mut slot = spec.first_slot();
     for m in spec.rows() {
+        if !spec.row_visible(m) {
+            slot += usize::from(takes_slot(m));
+            continue;
+        }
         match &m.kind {
             RowKind::Section => {
                 let lb = section_label(ctx.content, prev, m.label);
@@ -69,6 +75,19 @@ pub(crate) unsafe fn menu_render<T: MenuSpec>(
     Ok(())
 }
 
+/// 该页占用的行槽数（Section/Note 不占槽）。
+///
+/// 运行期要往菜单后面追加行时，基准必须用这个数而不是 `rows().len()`：
+/// 数组长度把分组标题和长说明也算进去了，拿它当槽号会直接越过
+/// `MAX_ROWS_PER_PAGE` 上限，追加行的 build_row 全部失败。
+pub(crate) fn menu_slot_count<T: MenuSpec>(spec: &T) -> usize {
+    let mut n = 0usize;
+    for m in spec.rows() {
+        if takes_slot(m) { n += 1; }
+    }
+    n
+}
+
 /// 槽号 -> (行模型, 槽号)。派发用。
 fn spec_row<T: MenuSpec>(spec: &T, idx: usize) -> Option<(&'static RowModel, usize)> {
     let rows = spec.rows();
@@ -77,7 +96,7 @@ fn spec_row<T: MenuSpec>(spec: &T, idx: usize) -> Option<(&'static RowModel, usi
     let mut s = first;
     for m in rows {
         if !takes_slot(m) { continue; }
-        if s == idx { return Some((m, s)); }
+        if s == idx { return spec.row_visible(m).then_some((m, s)); }
         s += 1;
     }
     None
@@ -86,7 +105,7 @@ fn spec_row<T: MenuSpec>(spec: &T, idx: usize) -> Option<(&'static RowModel, usi
 /// 开关行原地刷新: 只写勾选位与状态副文案(值从 ToggleDef::get 现读)。
 unsafe fn refresh_toggle(slot: usize, d: &ToggleDef) {
     let pid = st_rd!(FG_PAGE) as usize;
-    if pid > MAX_PID { return; }
+    if !page_known(pid) { return; }
     let r = read_volatile(page_rows_ptr(pid).add(slot));
     if r == 0 { return; }
     let sp = match d.status { Some(f) => (f)(), None => fw_api::NONE_PTR };

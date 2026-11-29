@@ -197,7 +197,7 @@ def write_build_report(dist: Path, ko: Path, assets: Path, container: Path | Non
         if path.is_file():
             data = path.read_bytes()
             report['files'][str(path)] = {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
-    (dist / 'build-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+    (dist / 'build-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print('模块节大小:', {k: v['stored_bytes'] for k, v in report['module_sections'].items() if v['stored_bytes']})
     print(f'构建资源清单与SHA-256: {dist / "build-report.json"}')
 
@@ -219,7 +219,7 @@ def record_artifacts(dist: Path, target: dict) -> None:
     value = {'target': target['id'], 'symbol_manifest_sha256': target['manifest_sha256'],
              'files': {name: hashlib.sha256((dist / name).read_bytes()).hexdigest()
                        for name in ('chaos_sup.ko', 'fetch-module.ko', 'capatch.elf')}}
-    (dist / 'artifact-target.json').write_text(json.dumps(value, sort_keys=True, indent=2) + '\n')
+    (dist / 'artifact-target.json').write_text(json.dumps(value, sort_keys=True, indent=2) + '\n', encoding='utf-8')
 
 
 def find_objcopy() -> str | None:

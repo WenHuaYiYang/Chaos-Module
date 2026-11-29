@@ -83,6 +83,7 @@ python3 tools/build.py --firmware 10p-3.101.043 --no-icons --skip-fetch  # 已�
 | [应用管理](docs/APP-MANAGER.md) | 两种隐藏模式的固件依据与代价 |
 | [构建与发版](docs/BUILD.md) | 工具链、流程、版本号、CI |
 | [架构](docs/ARCHITECTURE.md) | 启动链、页面模型、IPC、固件耦合 |
+| [插件阶段计划](docs/PLUGIN-ROADMAP.md) | 安装与停用、P0/P1/P2 进度、安卓配套和实机验收 |
 | [LVGL 地址](docs/LVGL-MAP.md) | p67 固件的 LVGL 类描述与入口 |
 | [更新日志](docs/CHANGELOG.md) | 版本历史 |
 | [截屏与录屏](docs/CAPTURE.md) | 录屏/截图设置、双目录文件管理、格式与验证边界 |

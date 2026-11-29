@@ -21,7 +21,7 @@ ORIGINAL_HEADER = bytes.fromhex('191000006000600080010000')
 def verify(image):
     require(hashlib.sha256(image).hexdigest() == SHA256, "expected exact p67/3.101.043 AP")
     verify_firmware(image) # variable image assignment, old-string ownership and indexed-alpha decoder
-    addresses = (ROOT / "supervisor/src/fw_api/fwaddr.rs").read_text()
+    addresses = (ROOT / "supervisor/src/fw_api/fwaddr.rs").read_text(encoding='utf-8')
     for name, value in (("IMAGE_CLASS", 0x2CCE61EC), ("LAUNCHER_ICON_APP_ID", 0x0C51805D)):
         found = re.findall(r"pub const " + name + r": u32 = (0x[\da-fA-F_]+);", addresses)
         require(len(found) == 1 and int(found[0].replace("_", ""), 16) == value, name)

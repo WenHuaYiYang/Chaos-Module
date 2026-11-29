@@ -21,3 +21,4 @@ codegen-units = 1
 debug = false
 
 [dependencies]
+sha2 = { version = "0.10.9", default-features = false }

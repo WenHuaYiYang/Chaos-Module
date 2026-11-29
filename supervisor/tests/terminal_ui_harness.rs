@@ -23,8 +23,28 @@ mod page {
         fn on_click(&self, idx: usize);
         fn needs_tick(&self) -> bool { false }
         fn tick(&self) {}
+        // 插件页引入后 Page trait 多了两个生命周期钩子: 新实例交付(on_create)与
+        // 对象树即将被删(on_ui_destroy)。terminal_ui 用它们作废自己的句柄缓存。
+        fn on_instance_reset(&self) {}
+        fn on_tree_gone(&self) {}
+    }
+    /// terminal_ui::render 只用 page::kit::scroll 的 viewport_abs(终端输出视口)。
+    /// scroll.rs 是 `use crate::*`, 依赖由 crate 根的 mock 提供。
+    pub mod kit {
+        pub(crate) mod scroll { pub(crate) use crate::scroll::*; }
     }
 }
+#[path = "../src/page/kit/scroll.rs"]
+pub mod scroll;
+// scroll.rs 里 viewport() 用 T::SP_2 做间距。生产主题表在 page/theme.rs;
+// harness 只需这一个常量, 直接给值(与 theme.rs 保持一致: 8px)。
+#[allow(non_snake_case)]
+mod T {
+    pub(crate) const SP_2: i32 = 8;
+}
+// scroll.rs 用 `use crate::*`, 会从 crate 根解析框架函数。生产里由 ui.rs 提供;
+// harness 只有一个页(31), 这里补齐。
+const fn page_known(pid: usize) -> bool { pid == 31 }
 #[derive(Clone, Default)]
 pub struct Object { pub text: Vec<u8>, pub size: (u32, u32), pub position: (i32, i32), pub flags: u32, pub scroll_dir: u32 }
 pub struct Mock {
@@ -89,8 +109,14 @@ mod fw_api {
     pub const LV_OBJ_FLAG_SCROLLABLE: u32 = 0x10;
     pub const LV_OBJ_FLAG_GESTURE_BUBBLE: u32 = 0x8000;
     pub const LV_OBJ_FLAG_SCROLL_ELASTIC: u32 = 0x20;
+    // kit/scroll.rs 建视口时还要这几个: 可点击、滚动链、纵向。
+    pub const LV_OBJ_FLAG_CLICKABLE: u32 = 0x40;
+    pub const LV_OBJ_FLAG_SCROLL_CHAIN: u32 = 0x100;
     pub const LV_DIR_HOR: u32 = 3;
+    pub const LV_DIR_VER: u32 = 4;
     pub fn obj_create(parent: u32, _: u32) -> u32 { label_create(parent) }
+    pub fn obj_set_size(id: u32, w: i32, h: i32) { obj_set_size_wh(id, w as u32, h as u32); }
+    pub fn obj_style_color(_: u32, _: u32, _: u32) {}
     pub fn fw_style_get_prop(_: u32, _: u32, _: u32) -> u32 { 0 }
     pub fn obj_add_flag(id: u32, flags: u32) { crate::with(|m| m.objects[id as usize - 1].flags |= flags); }
     pub fn obj_clear_flag(id: u32, flags: u32) { crate::with(|m| m.objects[id as usize - 1].flags &= !flags); }

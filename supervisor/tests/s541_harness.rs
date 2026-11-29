@@ -12,7 +12,7 @@ fn state<T>(f: impl FnOnce(&mut State)->T)->T { STATE.with(|s| f(&mut s.borrow_m
 const FW_STYLE_HR_NAME: u32 = 1;
 #[path = "../src/honeycomb_layout.rs"] mod honeycomb_layout;
 #[path = "../src/cadence.rs"] mod cadence;
-#[path = "../src/s541_launcher.rs"] mod s541_launcher;
+#[path = "../../plugins/s541_launcher/feature.rs"] mod s541_launcher;
 #[path = "../src/s541_pixels.rs"] mod s541_pixels;
 mod honeycomb {
     pub unsafe fn set_enabled(on: bool) {assert!(!on);crate::state(|s|s.honeycomb_writes+=1);} pub unsafe fn enabled()->bool { false }

@@ -93,7 +93,7 @@ const BODY_WORDS: usize = (BODY / 4) as usize;
 /// v3.5: 96 → 224 —— 真机 v3.4 M96 撞满(活记录 128+, 表满后新记录一律
 /// e=23 拒换, 且拒的恰是链尾的快应用高频字号 = 感知"覆盖更少")。
 /// 表位需求 = 换过 *rec.font 的记录数(= 有 wrapper 的活记录), 224 对观测值
-/// 128 留 75% 余量。bss +9KB(SW_BAK 6.3KB + 三数组 2.7KB)。
+/// 128 留 75% 余量。备份表由字体热替换插件分配。
 /// fail-closed 保留: 表满仍停手(无备份就不换, revert 可逆性优先于覆盖面)。
 const SW_CAP: usize = 224;
 
@@ -102,16 +102,36 @@ static mut FH_ST: u32 = 0;
 static mut FH_REC: u32 = 0;
 static mut FH_WRAP: u32 = 0;
 // ===== 热替换状态 =====
-static mut FH_SW: u32 = 0;      // 恢复表条数 = 已热替换的记录数
 static mut FH_ERR: u32 = 0;     // 最近一次失败码(0 = 无)
 static mut FH_MT: u32 = 0;      // 最近一轮匹配到的记录数
 static mut FH_MW: u32 = 0;      // 最近一轮匹配记录的 wrapper 总数
 static mut FH_TICK: u32 = 0;    // 拍计数(20 拍一轮)
-// 恢复表(按记录分组): 记录指针 / 字号 / 当前源脸 / *rec.font 的原 7 字备份
-static mut SW_REC: [u32; SW_CAP] = [0; SW_CAP];
-static mut SW_SZ: [u32; SW_CAP] = [0; SW_CAP];
-static mut SW_SRC: [u32; SW_CAP] = [0; SW_CAP];
-static mut SW_BAK: [[u32; BODY_WORDS]; SW_CAP] = [[0; BODY_WORDS]; SW_CAP];
+
+#[repr(C)]
+struct Backup {
+    record: u32,
+    original: [u32; BODY_WORDS],
+}
+
+#[repr(C)]
+struct Workspace {
+    count: u32,
+    backups: [Backup; SW_CAP],
+}
+
+const _: () = assert!(core::mem::size_of::<Workspace>() == 7_172);
+static PROVIDER: crate::plugin_workspace::Provider<Workspace> =
+    crate::plugin_workspace::Provider::new(b"font-hot", 0x4648_0001);
+// The old table stays mapped until the original font can be restored.
+static mut RESTORE: *mut Workspace = core::ptr::null_mut();
+
+pub(crate) unsafe fn sync_provider() {
+    if let Some(Some(mut old)) = PROVIDER.sync() {
+        if !restore(old.as_mut()) { RESTORE = old.as_ptr(); }
+    }
+}
+
+pub(crate) unsafe fn restore_pending() -> bool { !RESTORE.is_null() }
 
 /// 串前缀比较(带 plausible 门, 假指针当不匹配)
 // ---------------------------------------------------------------------------
@@ -194,14 +214,14 @@ unsafe fn src_gate(our: u32) -> u32 {
 
 /// 沿 wrapper 链遇到一个 wrapper(回指 rec2)时调用。
 /// 记录已换(表命中): body_eq 判幂等, 只补齐这个 wrapper; 换代后内容不等则
-/// 保留原备份重写(换代自愈, SW_SRC 更新为当前脸)。
+/// 保留原备份重写(换代自愈)。
 /// 新记录: 登记恢复表(备份 *rec.font 原字节) + 两处同写(*rec.font 与本 wrapper)。
 /// 同记录其余 wrapper 由链上后续节点自然补齐 —— 无收集数组、无数量上限
 /// (收集式在真机被证伪: 固件每次 style_set 新建 wrapper 不回收, M128 撞候选
 /// 上限 / e24 撞收集上限, 数量无上界)。
 /// 返回写的 wrapper 数(0/1)。
 /// err: 20/25/26/27 我们脸坏 / 21 目标记录坏 / 22 不变量破 / 23 恢复表满。
-unsafe fn swap_one(rec: u32, wp: u32) -> u32 {
+unsafe fn swap_one(workspace: &mut Workspace, rec: u32, wp: u32) -> u32 {
     let size = rd32((rec + 8) as *const u32) & 0xFFFF;
     // 目标一: *rec.font(他们描述符里的 font 结构体) —— 必须是可写 RAM
     let dstf = rd32(rec as *const u32);
@@ -221,34 +241,23 @@ unsafe fn swap_one(rec: u32, wp: u32) -> u32 {
     let src = src_gate(our);                                 // 失败码由 src_gate 内部置
     if src == 0 { return 0; }
     // 恢复表定位/登记: 这条记录首次替换时备份 *rec.font 原字节(换代重写复用旧槽, 备份不覆盖)
-    let mut e: usize = SW_CAP;
-    let mut j = 0usize;
-    while j < SW_CAP {
-        if st_rd!(SW_REC[j]) == rec { e = j; break; }
-        j += 1;
-    }
-    if e == SW_CAP {
-        j = 0;
-        while j < SW_CAP {
-            if st_rd!(SW_REC[j]) == 0 { e = j; break; }
-            j += 1;
+    let count = workspace.count as usize;
+    if !workspace.backups[..count].iter().any(|entry| entry.record == rec) {
+        let Some(entry) = workspace.backups.get_mut(count) else {
+            st_wr!(FH_ERR, 23);
+            return 0;
+        };
+        entry.record = rec;
+        for (i, word) in entry.original.iter_mut().enumerate() {
+            *word = rd32((dstf as *const u32).add(i));
         }
-        if e == SW_CAP { st_wr!(FH_ERR, 23); return 0; }     // 表满: 保已有的, 不挤占
-        let mut k = 0usize;
-        while k < BODY_WORDS {
-            st_wr!(SW_BAK[e][k], rd32((dstf + (k as u32) * 4) as *const u32));
-            k += 1;
-        }
-        st_wr!(SW_REC[e], rec);
-        st_wr!(SW_SZ[e], size);
-        st_wr!(FH_SW, st_rd!(FH_SW) + 1);
+        workspace.count += 1;
     }
     if body_eq(dstf, src) {
         // 内容已是我们(幂等 / 换代后同内容): 只同步这个 wrapper
         if !body_eq(wp, src) { body_copy(wp, src); return 1; }
         return 0;
     }
-    st_wr!(SW_SRC[e], our);
     // 两处同写(wrapper 主体 + *rec.font), 固件不变量在写完的瞬间仍然成立
     body_copy(dstf, src);
     body_copy(wp, src);
@@ -256,7 +265,7 @@ unsafe fn swap_one(rec: u32, wp: u32) -> u32 {
 }
 
 /// 一轮热替换扫描(v3.4 单遍流式)。fail-closed: 全部校验前置, 任一不过零写入。
-unsafe fn sweep() {
+unsafe fn sweep(workspace: &mut Workspace) {
     st_wr!(FH_MT, 0);
     st_wr!(FH_MW, 0);
     if font_apply::cch_n() == 0 { return; }                  // 没有在用字体(恢复走 revert_all)
@@ -276,7 +285,7 @@ unsafe fn sweep() {
         if safe_ptr(wp) {
             let rec2 = rd32((wp + 36) as *const u32);
             if safe_ptr(rec2) {
-                mw += swap_one(rec2, wp);
+                mw += swap_one(workspace, rec2, wp);
             }
         }
         wp = rd32((wp + 44) as *const u32);
@@ -287,31 +296,43 @@ unsafe fn sweep() {
 
 /// 全局 50ms 拍(watchface 调): 20 拍一轮热替换扫描, quiet 门(分拍建脸不跑才动管理器)。
 pub(crate) unsafe fn tick() {
+    if let Some(mut retired) = core::ptr::NonNull::new(RESTORE) {
+        if !restore(retired.as_mut()) { return; }
+        RESTORE = core::ptr::null_mut();
+    }
+    let Some(mut workspace) = PROVIDER.get() else { return; };
     if !crate::fw_api::screen_is_on() { return; }
     let t = st_rd!(FH_TICK).wrapping_add(1);
     st_wr!(FH_TICK, t);
     if t % 20 != 0 { return; }
     if !font_apply::quiet() { return; }
-    sweep();
+    sweep(workspace.as_mut());
 }
 
 /// 恢复全部热替换(删"在用中的字体"前必调, 与 font_apply::request_revert 同拍;
 /// 之后台账清零, sweep 自然不再换)。恢复后, 之后任何字体切换/重应用由 sweep
 /// 按新台账重新换。
 pub(crate) unsafe fn revert_all() {
-    let n = st_rd!(FH_SW) as usize;
-    if n == 0 { return; }
+    if let Some(mut workspace) = PROVIDER.get() {
+        if !restore(workspace.as_mut()) { RESTORE = workspace.as_ptr(); }
+    }
+}
+
+unsafe fn restore(workspace: &mut Workspace) -> bool {
+    if workspace.count == 0 { return true; }
     let pm = mgr_gate();
-    let mut i = 0usize;
-    while i < n {
-        let rec = st_rd!(SW_REC[i]);
-        if plausible_ptr(rec) && pm != 0 && rd32(pm as *const u32) == 48 {
+    if pm == 0 || rd32(pm as *const u32) != 48 || rd32((pm + 12) as *const u32) != 40 {
+        return false;
+    }
+    for entry in &workspace.backups[..workspace.count as usize] {
+        let rec = entry.record;
+        if plausible_ptr(rec) {
             // 记录仍活着就恢复(不再验族名 —— 换过的记录就是我们记录下来的那条)
             let dstf = rd32(rec as *const u32);
             if safe_ptr(dstf) {
                 let mut k = 0usize;
                 while k < BODY_WORDS {
-                    wr32(dstf + (k as u32) * 4, st_rd!(SW_BAK[i][k]));
+                    wr32(dstf + (k as u32) * 4, entry.original[k]);
                     k += 1;
                 }
             }
@@ -324,7 +345,7 @@ pub(crate) unsafe fn revert_all() {
                     if safe_ptr(p) && rd32((p + 36) as *const u32) == rec {
                         let mut k = 0usize;
                         while k < BODY_WORDS {
-                            wr32(p + (k as u32) * 4, st_rd!(SW_BAK[i][k]));
+                            wr32(p + (k as u32) * 4, entry.original[k]);
                             k += 1;
                         }
                     }
@@ -332,10 +353,9 @@ pub(crate) unsafe fn revert_all() {
                 }
             }
         }
-        st_wr!(SW_REC[i], 0);
-        i += 1;
     }
-    st_wr!(FH_SW, 0);
+    workspace.count = 0;
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -383,5 +403,5 @@ pub(crate) unsafe fn probe_run() {
 pub(crate) unsafe fn readout() -> (u32, u32, u32, u32, u32, u32) {
     (st_rd!(FH_ST), font_apply::cch_n(),
      st_rd!(FH_MT), st_rd!(FH_MW),
-     st_rd!(FH_SW), st_rd!(FH_ERR))
+     PROVIDER.get().map_or(0, |workspace| workspace.as_ref().count), st_rd!(FH_ERR))
 }

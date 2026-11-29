@@ -141,7 +141,6 @@ pub(crate) unsafe fn detail_scan_step() -> bool {
     }
     false
 }
-static mut D_VERBUF: [u8; 3000] = [0; 3000];
 
 static mut D_IDX: usize = usize::MAX;
 static mut D_PKG: [u8; PKG_CAP] = [0; PKG_CAP];
@@ -158,12 +157,20 @@ static mut SEL: [u8; APP_MAX] = [0; APP_MAX];
 static mut SEL_N: usize = 0;
 static mut SEL_DEL_CONFIRM: u32 = 0;
 
-static mut DEL_PKG: [[u8; PKG_CAP]; APP_MAX] = [[0; PKG_CAP]; APP_MAX];
 static mut DEL_N: usize = 0;
 static mut DEL_CUR: usize = 0;
 static mut DEL_OK: usize = 0;
 static mut DEL_FAIL: usize = 0;
 static mut REQ_DEL: u32 = 0;
+
+pub(super) unsafe fn clear_pending() {
+    detail_scan_cancel();
+    D_IDX = usize::MAX;
+    D_CONFIRM = 0;
+    REQ_DEL = 0;
+    sel_clear();
+    sel_del_disarm();
+}
 
 pub(crate) unsafe fn cpy_n(dst: *mut u8, src: *const u8, cap: usize) {
     let mut k = 0usize;
@@ -327,11 +334,11 @@ pub(crate) unsafe fn rm_app_dirs(pkg: *const u8) {
 /// 从 rpk_info.json 里取该应用的 versionName(取不到就空)。
 pub(crate) unsafe fn scan_version(pkg: *const u8) {
     // 1) 注册表条目里就带 versionName(SmartHome 也是读这个, 不再依赖 rpk_info.json)
-    let ebase = core::ptr::addr_of!(E_PKG) as *const u8;
+    let ebase = core::ptr::addr_of!((*storage()).e_pkg) as *const u8;
     let mut ei = 0usize;
     while ei < APP_N {
         if cstr_eq(ebase.add(ei * PKG_CAP), pkg) {
-            let vp = (core::ptr::addr_of!(E_VER) as *const u8).add(ei * 24);
+            let vp = (core::ptr::addr_of!((*storage()).e_ver) as *const u8).add(ei * 24);
             if read_volatile(vp) != 0 {
                 let dst = core::ptr::addr_of_mut!(D_VER) as *mut u8;
                 let mut k = 0usize;
@@ -356,7 +363,7 @@ pub(crate) unsafe fn scan_version(pkg: *const u8) {
         fd = fw_api::open(path, fw_api::oflag::RDONLY, 0);
         if fd < 0 { return; }
     }
-    let buf = core::ptr::addr_of_mut!(D_VERBUF) as *mut u8;
+    let buf = core::ptr::addr_of_mut!((*storage()).d_verbuf) as *mut u8;
     let n = fw_api::read(fd, buf, 3000);
     fw_api::close(fd);
     if n <= 0 { return; }
@@ -472,7 +479,7 @@ pub(crate) unsafe fn detail_action_label() -> &'static [u8] {
 pub(crate) unsafe fn detail_refresh() {
     D_CONFIRM = 0;
     let mut i = 0usize;
-    let base = core::ptr::addr_of!(E_PKG) as *const u8;
+    let base = core::ptr::addr_of!((*storage()).e_pkg) as *const u8;
     while i < APP_N {
         if cstr_eq(base.add(i * PKG_CAP), core::ptr::addr_of!(D_PKG) as *const u8) {
             D_IDX = i;
@@ -565,7 +572,7 @@ pub(crate) unsafe fn batch_total() -> usize {
 pub(crate) unsafe fn sel_toggle(i: usize) {
     if i >= APP_N { return; }
     if read_volatile((core::ptr::addr_of!(E_EXCL) as *const u8).add(i)) != 0 { return; }
-    if read_volatile((core::ptr::addr_of!(E_LOCK) as *const u8).add(i)) != 0 { return; }
+    if read_volatile((core::ptr::addr_of!((*storage()).e_lock) as *const u8).add(i)) != 0 { return; }
     let p = (core::ptr::addr_of_mut!(SEL) as *mut u8).add(i);
     let v = read_volatile(p);
     if v == 0 { write_volatile(p, 1); SEL_N += 1; } else { write_volatile(p, 0); SEL_N -= 1; }
@@ -594,12 +601,12 @@ pub(crate) unsafe fn batch_request_sel(hide: bool) -> usize {
         let i = view_at(v);
         if i != usize::MAX && sel_has(i) {
             let want = if hide { 0u8 } else { 1u8 };
-            let src = read_volatile((core::ptr::addr_of!(E_SRC) as *const u8).add(i));
+            let src = read_volatile((core::ptr::addr_of!((*storage()).e_src) as *const u8).add(i));
             if src == want {
-                let pp = (core::ptr::addr_of!(E_PKG) as *const u8).add(i * PKG_CAP);
-                let dp = (core::ptr::addr_of_mut!(BATCH_PKG) as *mut u8).add(BATCH_N * PKG_CAP);
+                let pp = (core::ptr::addr_of!((*storage()).e_pkg) as *const u8).add(i * PKG_CAP);
+                let dp = (core::ptr::addr_of_mut!((*storage()).batch_pkg) as *mut u8).add(BATCH_N * PKG_CAP);
                 cpy_n(dp, pp, PKG_CAP);
-                write_volatile((core::ptr::addr_of_mut!(BATCH_LOCK) as *mut u8).add(BATCH_N), 0);
+                write_volatile((core::ptr::addr_of_mut!((*storage()).batch_lock) as *mut u8).add(BATCH_N), 0);
                 BATCH_N += 1;
             }
         }
@@ -624,9 +631,9 @@ pub(crate) unsafe fn batch_request_del() -> usize {
     while v < n && DEL_N < APP_MAX {
         let i = view_at(v);
         if i != usize::MAX && sel_has(i) {
-            if read_volatile((core::ptr::addr_of!(E_LOCK) as *const u8).add(i)) == 0 {
-                let pp = (core::ptr::addr_of!(E_PKG) as *const u8).add(i * PKG_CAP);
-                cpy_n((core::ptr::addr_of_mut!(DEL_PKG) as *mut u8).add(DEL_N * PKG_CAP), pp, PKG_CAP);
+            if read_volatile((core::ptr::addr_of!((*storage()).e_lock) as *const u8).add(i)) == 0 {
+                let pp = (core::ptr::addr_of!((*storage()).e_pkg) as *const u8).add(i * PKG_CAP);
+                cpy_n((core::ptr::addr_of_mut!((*storage()).del_pkg) as *mut u8).add(DEL_N * PKG_CAP), pp, PKG_CAP);
                 DEL_N += 1;
             }
         }
@@ -643,7 +650,7 @@ pub(crate) unsafe fn del_pending() -> bool { REQ_DEL != 0 }
 pub(crate) unsafe fn do_del_batch() {
     if REQ_DEL == 0 { return; }
     if DEL_CUR < DEL_N {
-        let p = (core::ptr::addr_of!(DEL_PKG) as *const u8).add(DEL_CUR * PKG_CAP);
+        let p = (core::ptr::addr_of!((*storage()).del_pkg) as *const u8).add(DEL_CUR * PKG_CAP);
         DEL_CUR += 1;
         let node = find_node(p);
         if node != 0 {

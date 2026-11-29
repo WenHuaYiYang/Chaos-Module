@@ -32,6 +32,8 @@ mod device_name;
 mod device_model;
 mod keyboard;
 mod nsh;
+#[cfg(target_arch = "arm")]
+mod nsh_memory;
 mod terminal_ui;
 mod appmgr;
 mod connect_log;
@@ -54,6 +56,7 @@ mod blur_zone;
 mod cc_buttons_config;
 mod blur_params;
 mod corona_blur;
+mod corona_plugin_memory;
 mod notification_icon;
 mod web_nsh;
 mod connect_nsh;
@@ -73,9 +76,21 @@ mod quickapp_exit;
 mod touch_palm;
 mod gyro_pointer;
 mod dimmer_timeout;
+mod plugin_host;
+mod plugin_page;
+mod plugin_loader;
+mod plugin_menu;
+mod plugin_store;
+mod plugin_vm_core;
+mod plugin_events;
+mod plugin_card;
+mod plugin_syscall;
+mod plugin_abi;
+mod plugin_native;
+mod plugin_workspace;
+mod plugin_live;
 mod log_level;
 mod s541_launcher;
-mod s541_pixels;
 mod dynamic_icon;
 mod floating_ball;
 mod dynamic_icon_frames;
@@ -158,6 +173,7 @@ unsafe extern "C" fn chaos_ctor() {
             }
         }
         crate::watchface::maintenance_arm();
+
 
         // The bridge is armed from chaos_shake_timer, not here: the owner
         // loop / LVGL timer source is not ready while insmod is running.

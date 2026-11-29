@@ -13,7 +13,7 @@ pub fn parent(path:&[u8])->[u8;CAP]{
     let mut out=[0;CAP];out[..at].copy_from_slice(&p[..at]);out
 }
 pub fn blocked(path:&[u8])->bool{
-    let p=&path[..len(path)];[b"/dev".as_slice(),b"/proc",b"/sys"].iter().any(|r|p==*r||(p.starts_with(r)&&p.get(r.len())==Some(&b'/')))
+    let p=&path[..len(path)];[b"/dev".as_slice(),b"/proc",b"/sys",b"/data/.chaos-native-live.ko"].iter().any(|r|p==*r||(p.starts_with(r)&&p.get(r.len())==Some(&b'/')))
 }
 #[cfg(test)]mod tests{
  use super::*;

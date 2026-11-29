@@ -66,7 +66,14 @@
 #ifndef P67_BLUR_DARKEN_PERCENT
 #define P67_BLUR_DARKEN_PERCENT 100u
 #endif
+#ifndef P67_BLUR_STORAGE_READY
+#define P67_BLUR_STORAGE_READY() 1
+#endif
+#ifndef P67_BLUR_PLANE
 static uint16_t p67_blur_plane[P67_BLUR_PIXELS],p67_blur_work[P67_BLUR_PIXELS];
+#define P67_BLUR_PLANE p67_blur_plane
+#define P67_BLUR_WORK p67_blur_work
+#endif
 static uintptr_t p67_blur_source,p67_blur_retired;
 static uint32_t p67_blur_epoch,p67_blur_config_epoch;
 static uint32_t p67_blur_root,p67_blur_root_generation,p67_blur_root_serial;
@@ -339,6 +346,7 @@ static void p67_blur_display_event(void *event) {
  }
  /* Preserve pending work and the immutable old source during a gesture.
   * Do not consume the START budget or execute COPY/fences/filter/publish. */
+ if(!P67_BLUR_STORAGE_READY()) return;
  if(P67_BLUR_INTERACTION_BUSY()) return;
  if(!p67_blur_capture_allowed()) return;
  visible=!!P67_BLUR_VISIBLE();
@@ -368,7 +376,7 @@ static void p67_blur_display_event(void *event) {
     !p67_blur_capture_allowed()) { p67_blur_core_gate=9; goto done; }
  if(!p67_blur_display_valid()) { p67_blur_core_gate=4; goto done; }
  ++p67_blur_copies;
- if(!P67_BLUR_COPY(p67_blur_plane,&identity)) {
+ if(!P67_BLUR_COPY(P67_BLUR_PLANE,&identity)) {
   p67_blur_core_gate=(epoch!=p67_blur_epoch || generation!=p67_blur_root_generation ||
    display_generation!=p67_blur_display_generation || request!=p67_blur_request_serial ||
    !p67_blur_capture_allowed())?9u:7u;
@@ -389,8 +397,8 @@ static void p67_blur_display_event(void *event) {
   }
   p67_blur_core_gate=10; goto done;
  }
- (void)rh_blur_filter_rgb565(p67_blur_plane,p67_blur_work,P67_BLUR_WIDTH,P67_BLUR_HEIGHT,2,2,P67_BLUR_DARKEN_PERCENT);
- next=P67_BLUR_PUBLISH(p67_blur_plane,epoch);
+ (void)rh_blur_filter_rgb565(P67_BLUR_PLANE,P67_BLUR_WORK,P67_BLUR_WIDTH,P67_BLUR_HEIGHT,2,2,P67_BLUR_DARKEN_PERCENT);
+ next=P67_BLUR_PUBLISH(P67_BLUR_PLANE,epoch);
  if(!next) {
   p67_blur_core_gate=(epoch!=p67_blur_epoch || generation!=p67_blur_root_generation ||
    display_generation!=p67_blur_display_generation || request!=p67_blur_request_serial ||

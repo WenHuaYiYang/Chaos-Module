@@ -581,7 +581,7 @@ unsafe fn delete_tick() {
         }
         // 等恢复队列跑完(font_apply::tick 每拍推进; apply_finish 清 FA_REVERT)。
         11 => {
-            if font_apply::revert_busy() != 0 { return; }
+            if font_apply::revert_busy() != 0 || font_hot::restore_pending() { return; }
             st_wr!(FL_DEL_ST, 1);
         }
         1 => {

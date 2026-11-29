@@ -326,11 +326,14 @@ end
 -- 只读 52 字节的 ELF 头, 不把整份模块读进内存。
 local function resource_is_elf(path)
   local f = io.open(path, "rb")
-  if not f then return false end
+  if not f then return false, "unreadable" end
   local head = f:read(52) or ""
   f:close()
   -- read(52) 在真机上最多回 52 字节；测试替身会整份返回，所以按"至少 52"判。
-  return #head >= 52 and head:sub(1, 4) == string.char(127) .. "ELF"
+  if #head < 52 or head:sub(1, 4) ~= string.char(127) .. "ELF" then
+    return false, "invalid-elf"
+  end
+  return true
 end
 -- 图标素材投递。主包**不内嵌图标包**: 这一槽只有本应用自己的图标
 -- chaos_icon.bin(注册原生应用必用), 整份写到 /data/chaos/chaos_icon.bin。
@@ -373,6 +376,8 @@ local RC_FETCH_SH = RC_DIR .. "/chaos-fetch.sh"
 local BOOT_FRAME = DATA_DIR .. "/boot.bin"
 local AS_LOG = DATA_DIR .. "/autostart.log"
 local FETCH_AS_LOG = DATA_DIR .. "/fetch-autostart.log"
+local SUP_LOG = DATA_DIR .. "/sup-insmod.log"
+local PLUGIN_STATE = DATA_DIR .. "/plugins.state"
 local LEGACY_FLAG = DATA_DIR .. "/autostart.on"
 local LEGACY_CHAOS_RC = DATA_DIR .. "/rc"
 local LEGACY_RC_PATH = "/data/rc"
@@ -399,7 +404,7 @@ local function deploy_https()
   if not ok then return false, err end
   return stage_resource(PEM_RESOURCE, PEM_PATH)
 end
-local sync_fetch_autostart
+local sync_fetch_autostart, sync_chaos_autostart, load_plugins_manually
 -- 已加载的模块保持原样，仅部署下次启动的模块文件。
 -- 更新也走逐拍流水线: 模块的读写不能挤在一个定时器拍里, 否则 UI 循环
 -- 被占住、看门狗复位, 表现同样是点「运行」卡死。
@@ -416,6 +421,7 @@ local update_pipeline = {
   end },
   { name = "1.6 部署HTTPS", body = deploy_https },
   { name = "1.7 fetch自启动", body = function() return sync_fetch_autostart() end },
+  { name = "1.8 更新Chaos自启动", body = function() return sync_chaos_autostart() end },
   { name = "2 保存选项", body = function()
       local ok, err = write_file(DATA_DIR .. "/settings.cfg", string.char(settings_enabled and 1 or 0))
       if not ok then return false, err end
@@ -435,6 +441,7 @@ local update_pipeline = {
       end
       return send_command(0x46, launcher_enabled and 1 or 0)
   end },
+  { name = "4 加载原生插件", body = function() return load_plugins_manually() end },
 }
 
 local function build_fetch_sh()
@@ -457,14 +464,61 @@ local function build_fetch_sh()
   return table.concat(L, "\n") .. "\n"
 end
 
+local function plugin_paths(slot)
+  local dir = DATA_DIR .. "/plugins/" .. string.format("%02d", slot + 1)
+  local index = string.format("%02d", slot)
+  return dir .. "/plugin.ko", dir .. "/insmod.log", "p" .. index,
+    "/dev/chaos_plugin_" .. index, dir .. "/plugin.cfg", dir .. "/disabled"
+end
+
+local function append_plugin_memory(w, phase)
+  w("echo memory." .. phase .. " >> " .. PLUGIN_STATE)
+  -- 043 的 free 读取 /proc/meminfo；保留固件给出的堆名称和原始数值。
+  w("if free >> " .. PLUGIN_STATE)
+  w("then")
+  w("  echo memory.ok >> " .. PLUGIN_STATE)
+  w("else")
+  w("  echo memory.unavailable >> " .. PLUGIN_STATE)
+  w("fi")
+end
+
+local function append_plugin_loads(w)
+  w("echo start > " .. PLUGIN_STATE)
+  w("echo source=boot >> " .. PLUGIN_STATE)
+  append_plugin_memory(w, "before")
+  for slot = 0, 31 do
+    local ko, log, tag, _, _, disabled = plugin_paths(slot)
+    -- 043 的 test -f 要求 S_IFREG，test -s 会检查实际文件长度。
+    w("if test -s " .. ko)
+    w("then")
+    w("  if test -s " .. disabled)
+    w("  then")
+    w("    echo " .. tag .. "=disabled >> " .. PLUGIN_STATE)
+    w("  else")
+    w("    if insmod " .. ko .. " chaos_" .. tag .. " > " .. log)
+    w("    then")
+    w("      echo insmod=ok >> " .. log)
+    w("      echo " .. tag .. "=ok >> " .. PLUGIN_STATE)
+    w("    else")
+    w("      echo insmod=fail >> " .. log)
+    w("      echo " .. tag .. "=fail >> " .. PLUGIN_STATE)
+    w("    fi")
+    w("  fi")
+    w("fi")
+  end
+  append_plugin_memory(w, "after")
+  w("echo done >> " .. PLUGIN_STATE)
+end
+
 local function build_chaos_sh()
   local L = {}
   local function w(s) L[#L + 1] = s end
   -- 普通优先级：等系统及 launcher 就绪后再注册 Chaos。
   w("set +e")
   w("echo start > " .. AS_LOG)
-  w("insmod " .. SUPERVISOR_PATH .. " chaos_sup")
+  w("insmod " .. SUPERVISOR_PATH .. " chaos_sup > " .. SUP_LOG)
   w("echo insmod >> " .. AS_LOG)
+  append_plugin_loads(w)
   w("dd if=" .. DEVICE_PATH .. " of=" .. DATA_DIR .. "/stage1.bin bs="
     .. STATUS_SIZE .. " count=1 conv=notrunc")
   w("dd if=" .. BOOT_FRAME .. " of=" .. DEVICE_PATH .. " bs=16 count=1 conv=notrunc")
@@ -473,6 +527,87 @@ local function build_chaos_sh()
     .. STATUS_SIZE .. " count=1 conv=notrunc")
   w("echo done >> " .. AS_LOG)
   return table.concat(L, "\n") .. "\n"
+end
+
+sync_chaos_autostart = function()
+  if read_all(RC_SH) == nil then return true end
+  return write_file(RC_SH, build_chaos_sh())
+end
+
+local function plugin_node_ready(path)
+  local f = io.open(path, "rb")
+  if not f then return false end
+  f:close()
+  return true
+end
+
+local function named_plugin_node(cfg)
+  local f = io.open(cfg, "rb")
+  if not f then return nil end
+  local text = f:read(512) or ""
+  f:close()
+  local id = ("\n" .. text):match("\nid=([a-z][a-z0-9%-]*)\n")
+  if id and #id <= 32 then return "/dev/chaos_plugin_id_" .. id end
+end
+
+local function plugin_disabled(path)
+  local f = io.open(path, "rb")
+  if not f then return false end
+  local flag = f:read(1)
+  f:close()
+  return flag ~= nil and flag ~= ""
+end
+
+local function plugin_memory_snapshot(phase)
+  local label = "memory." .. phase .. "\n"
+  local f = io.open("/proc/meminfo", "rb")
+  if not f then return label .. "memory.unavailable" end
+  local data = f:read(1025)
+  f:close()
+  if not data or #data == 0 then return label .. "memory.unavailable" end
+  if #data > 1024 then
+    return label .. data:sub(1, 1024) .. "\nmemory.truncated"
+  end
+  return label .. data:gsub("\n$", "") .. "\nmemory.ok"
+end
+
+load_plugins_manually = function()
+  local lines = { "start", "source=manual", plugin_memory_snapshot("before") }
+  local candidates = 0
+  local ok, err = write_file(PLUGIN_STATE, table.concat(lines, "\n") .. "\n")
+  if not ok then append_log(err) end
+  for slot = 0, 31 do
+    local ko, log, tag, node, cfg, disabled = plugin_paths(slot)
+    local valid, reason = resource_is_elf(ko)
+    if valid and plugin_disabled(disabled) then
+      lines[#lines + 1] = tag .. "=disabled"
+    elseif valid then
+      candidates = candidates + 1
+      local result = "already-loaded"
+      local named = named_plugin_node(cfg)
+      local function loaded_node()
+        return (named and plugin_node_ready(named)) or plugin_node_ready(node)
+      end
+      if not loaded_node() then
+        -- 使用与 Chaos 主模块相同的单条 insmod 调用，绕开 shell 的文件类型判断。
+        local loaded = exec("insmod " .. ko .. " chaos_" .. tag .. " > " .. log)
+        if not loaded then result = "fail"
+        elseif loaded_node() then result = "ok"
+        else result = "no-node" end
+      end
+      lines[#lines + 1] = tag .. "=" .. result
+      -- 让 UI 在加载多个模块时有机会处理下一次定时器事件。
+      cooperate()
+    elseif reason == "invalid-elf" then
+      lines[#lines + 1] = tag .. "=" .. reason
+    end
+  end
+  lines[#lines + 1] = "candidates=" .. candidates
+  lines[#lines + 1] = plugin_memory_snapshot("after")
+  lines[#lines + 1] = "done"
+  ok, err = write_file(PLUGIN_STATE, table.concat(lines, "\n") .. "\n")
+  if not ok then append_log(err) end
+  return true
 end
 
 local function build_boot_frame()
@@ -692,7 +827,7 @@ local pipeline = {
   -- 无自启动时跳过 fetch；有自启动时只验证早期加载结果，然后继续注入 Chaos。
   { name = "3.1 检查/跳过fetch", body = ensure_fetch },
   { name = "4 加载Chaos本体", body = function()
-      if not exec(string.format("insmod %s chaos_sup", quote_arg(SUPERVISOR_PATH))) then
+      if not exec(string.format("insmod %s chaos_sup > %s", quote_arg(SUPERVISOR_PATH), SUP_LOG)) then
         return false, "Chaos insmod 失败"
       end
       return true
@@ -701,6 +836,7 @@ local pipeline = {
       if not module_loaded() then return false, "/dev/chaos 不存在" end
       return true
   end },
+  { name = "4.15 加载原生插件", body = load_plugins_manually },
   { name = "4.2 设置语言", body = function()
       -- 一个语言属性都没读到 => 无法判断, 按中文装
       if not lang_seen then

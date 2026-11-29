@@ -727,6 +727,24 @@ pub(crate) unsafe fn pending() -> bool {
 
 pub(crate) unsafe fn tick() {
     crate::log_level::ensure_applied();
+    // 插件宿主：arena 在这里一次性申请（只有 tick 这条常规 UI 上下文能安全
+    // 调用固件堆，write 回调里分配会卡死整机）；扫描与登记也在这一拍里做。
+    // 插件宿主：arena 在这里一次性申请（只有 tick 这条常规 UI 上下文能安全
+    // 调用固件堆，write 回调里分配会卡死整机）；扫描与登记也在这一拍里做。
+    crate::plugin_host::ensure_ready();
+    crate::plugin_loader::tick();
+    // 原生插件（独立 .ko）：定期探测 /dev/chaos_plugin_NN，握手确认就绪。
+    // 与 VM 插件分开：VM 插件是字节码，这条是模块加载后的存活校验。
+    // 失败隔离就体现在这里 —— 某个槽探不到只影响它自己，不打断循环。
+    crate::plugin_native::tick();
+    crate::corona_plugin_memory::tick();
+    // KV 落盘：插件的 kv_set 可能来自 LVGL 点击回调，那条上下文里不能做
+    // 文件 IO，所以写只改内存 + 置脏位，真正的 open/write/close 在这一拍做。
+    crate::plugin_store::tick();
+    // 事件寄存器刷新：屏幕状态/电量这些只读量每拍采样一次，插件通过
+    // hostkey 读，"分发"就是把采样结果变成插件可见的状态。
+    crate::plugin_host::poll_events();
+    crate::plugin_events::tick();
     if st_rd!(BOOT_DELAY) != 0 {
         st_wr!(BOOT_DELAY, st_rd!(BOOT_DELAY) - 1);
         return;
@@ -749,10 +767,15 @@ pub(crate) unsafe fn tick() {
     // snapshot refresh or scene attachment. UI-only redraws above still run.
     if corona_tick() { return; }
     if fw_api::screen_is_on() && crate::background_surfaces::pending() {
-        let Some(full) = fw_api::background_home_targets() else { return; };
-        let changed = crate::background_surfaces::tick(Some(masked_targets(full)));
-        if changed != 0 && st_rd!(ATTACHED) != 0 {
-            st_wr!(REFRESH, st_rd!(REFRESH) | changed);
+        if let Some(full) = fw_api::background_home_targets() {
+            let changed = crate::background_surfaces::tick(Some(masked_targets(full)));
+            if changed != 0 && st_rd!(ATTACHED) != 0 {
+                st_wr!(REFRESH, st_rd!(REFRESH) | changed);
+            }
+        } else {
+            // 通知聚合页有独立的页面根。进入它时 home 的三个业务根可能已
+            // 暂时离树；仍需推进该页自己的 PAGE_SCAN 和有限批次样式队列。
+            crate::background_surfaces::tick(None);
         }
     }
     let mode = st_rd!(MODE);

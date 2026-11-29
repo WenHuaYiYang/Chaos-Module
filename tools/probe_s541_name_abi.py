@@ -7,7 +7,7 @@ import struct
 
 root = Path(__file__).resolve().parents[1]
 image = (root / 'research/firmware-3.101.043/043_ABI/executables/raw_arm_thumb/vela_ap.bin').read_bytes()
-source = (root / 'supervisor/src/fw_api/honeycomb.rs').read_text()
+source = (root / 'supervisor/src/fw_api/honeycomb.rs').read_text(encoding='utf-8')
 assert 'Some((id, source, name(node)))' in source
 base, entry, resolve, finish = 0x0C0C0000, 0x0C549634, 0x0C54A584, 0x10000000
 

@@ -11,6 +11,14 @@ static char old_password[65];
 void network_enable(int x){(void)x;}
 void network_scan(void){}
 void network_connect(unsigned x){(void)x;}
+/* net_glue.c 的 chaos_pan_connect_address 直接转调这个按地址连接的服务入口
+ * (439c34e7 引入)。harness 只 include 了 net_glue.c, 服务实现不在编译单元里,
+ * 必须在这里给一个桩, 否则链接期 undefined symbol。 */
+static unsigned char last_address[6];
+static int connect_address_calls;
+int network_connect_address(const uint8_t address[6],const char *name){
+    (void)name;connect_address_calls++;memcpy(last_address,address,6);return 0;
+}
 void network_disconnect(void){}
 void network_pair_confirm(void){}
 void network_service_view(struct network_view *out){if(out)*out=mock_network;}
@@ -24,7 +32,8 @@ int main(void){
     assert(chaos_web_credentials(u,sizeof(u),p,sizeof(p))==-13);assert(!u[0]&&!p[0]);
     chaos_httpd_set_enable(1);assert(enable_value==0);
     assert(chaos_net_set_credentials("x","12345678")==-22);
-    assert(chaos_net_set_credentials("chaos","1234567")==-22);
+    /* 密码长度规则: 5..31 位可打印 ASCII (默认密码 "chaos" 是 5 位)。 */
+    assert(chaos_net_set_credentials("chaos","1234")==-22);
     assert(chaos_net_set_credentials("chaos","1234567\n")==-22);
     assert(chaos_net_set_credentials("chaos","12345678901234567890123456789012")==-22);
     assert(chaos_net_set_credentials("chaos","12345678")==0);assert(enable_value==0);

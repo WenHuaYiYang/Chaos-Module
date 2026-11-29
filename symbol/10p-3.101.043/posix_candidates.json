@@ -1,0 +1,36 @@
+{
+  "note": "候选地址，未核验；必须人工反汇编复核后才能写进 symbols.json",
+  "ap": "vela_ap.bin",
+  "target": "10p-3.101.043",
+  "candidates": {
+    "OPENDIR": [
+      {
+        "string": "opendir",
+        "string_off": "0xBFFBA6",
+        "func_off": "0xBFF334",
+        "func_addr": "0x0CCBF334"
+      }
+    ],
+    "READDIR": [
+      {
+        "string": "readdir",
+        "string_off": "0xBFFBB6",
+        "func_off": "0xBFF334",
+        "func_addr": "0x0CCBF334"
+      }
+    ],
+    "CLOSEDIR": [],
+    "REWINDDIR": [],
+    "TASK_CREATE": [],
+    "POSIX_SPAWN": [],
+    "EXEC": [
+      {
+        "string": "binfmt",
+        "string_off": "0xA63E0C",
+        "func_off": "0xA628E4",
+        "func_addr": "0x0CB228E4"
+      }
+    ],
+    "WAITPID": []
+  }
+}

@@ -1,6 +1,7 @@
 /* Test-only virtual NAP wire and Bluetooth-control doubles. Not linked in KO. */
 #include "pan_ip.h"
 #include "pan_ethernet.h"
+#include "pan_buffers.h"
 #include "network_service.h"
 #include <string.h>
 /* The production Rust link supplies this AAPCS memory intrinsic. */
@@ -10,6 +11,10 @@ static uint8_t frames[64][1530],incoming[1530];
 static unsigned lengths[64],head,count;
 uint8_t test_wire[1530],test_read_buffer[8192];
 static struct bt_probe_view mock_bt;
+#ifdef CHAOS_PAN_PLUGIN
+static struct chaos_pan_buffers storage;
+struct chaos_pan_buffers *chaos_pan_buffers(void){return &storage;}
+#endif
 /* 生产代码里 pan_radio 由 --wrap 提供对端 MAC; 这里只回一个"地址就绪"布尔,
  * 用来区分 -110(手机没给 IP) 与 -97(地址没就绪, 一个包都没发)。 */
 unsigned test_radio_ready=1;

@@ -8,9 +8,11 @@ const COLUMNS: usize = 18;
 pub(crate) const PAGE_BYTES: usize = PAGE_LINES * (LINE_BYTES + 1) + 1;
 
 #[derive(Clone, Copy)]
+#[repr(C)]
 struct Line { bytes: [u8; LINE_BYTES], len: usize }
 const EMPTY: Line = Line { bytes: [0; LINE_BYTES], len: 0 };
 
+#[repr(C)]
 pub(crate) struct Model {
     lines: [Line; HISTORY_LINES],
     head: usize,

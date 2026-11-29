@@ -1,6 +1,6 @@
-//! Global overlay on the existing, verified p67/.043 display top layer.
+//! Global overlay on the verified p67/.043 display top layer.
 //! All creation/deletion and text updates run from the maintenance UI timer.
-use super::*;
+use crate::fw_api::*;
 use crate::{
     floating_ball::{
         model::{Action, Config, Point, View, HEIGHT, WIDTH},

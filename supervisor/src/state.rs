@@ -20,7 +20,15 @@ pub const FW_INIT_BUFFER: u32 = crate::firmware_target::FW_INIT_BUFFER;
 pub const FW_NOTIFY: u32 = crate::firmware_target::FW_NOTIFY;
 
 // VFS (symbols: nuttx)
-pub const MAX_ROWS_PER_PAGE: usize = 16;
+//
+// 每页行槽上限。这是**我们自己的数组容量**，不是固件限制：content 是可滚动
+// 容器，一屏只显示约 6.6 行（content 高 424px、行高约 56 + 间距 8），
+// 超出的行靠滚动看到 —— 设置页在只有 16 槽时就已经排了 14 行，早就超一屏。
+//
+// 从 16 提到 24 是为了设置页能把 8 个插件全部列出来：静态菜单占 14 槽，
+// 16 槽只留得下 2 个插件入口，其余只能在首页卡片里找（而卡片只有 1 个槽）。
+// 代价是 PAGES[70] 每页 rows 数组各涨 32B，合计约 +2.2 KiB .bss（+0.12%）。
+pub const MAX_ROWS_PER_PAGE: usize = 24;
 
 // 信息页三行实时数值(存储/内存/CPU), 每格 STAT_STRIDE 字节
 pub const STAT_STRIDE: usize = 32;
@@ -63,7 +71,13 @@ pub const FOPS_DBG2: usize = 46;
 
 pub const FOPS_STEP: usize = 47; // 细粒度崩点步号(诊断)：10/11 lookup前后12/13 register前后
 
-pub const STAT_LEN: usize = 192;
+/// 状态块长度（字节）= FOPS_N × 4。
+///
+/// **不要为了加字段改这个数**：安装器 Lua 端按固定长度 192 读，
+/// `#raw ~= STATUS_SIZE` 会直接判失败（`installer/chaos_installer.lua:593`）。
+/// 加字段要么复用 DBG 三格（它们是纯诊断、可以按需改语义），
+/// 要么另开一条查询命令 —— 不要动块长度。
+pub const STAT_LEN: usize = FOPS_N * 4;
 
 pub static mut FOPS: [u32; FOPS_N] = [0; FOPS_N];
 
@@ -221,10 +235,58 @@ pub static PAGE_FLOATING_BALL: [u8; 9] = *b"floatdot\0";
 pub static PAGE_FLOATING_BALL_SIZE: [u8; 9] = *b"dotsizes\0";
 pub static PAGE_FLOATING_BALL_ACTION: [u8; 9] = *b"dotacts0\0";
 pub static PAGE_GYRO_POINTER: [u8; 12] = *b"gyropointer\0";
+/// 插件分页列表页（设置页「更多插件…」的落点）。固件要求页名非空且互异。
+pub static PAGE_PLUGIN_LIST: [u8; 11] = *b"pluginlist\0";
 
-pub const PAGE_COUNT: usize = 62;                   // 注册页数(页0..页61)
+pub const PAGE_COUNT: usize = 63;                   // 内置注册页数(页0..页62)
+/// 插件页槽位。固件只在注册时一次性接收全部描述符, 装插件时再补注册
+/// 会和已有的 notify 链抢状态, 所以这里启动时就把槽位一起交上去,
+/// 插件页号固定占 PAGE_COUNT..PAGE_COUNT+PLUGIN_PAGE_SLOTS。
+///
+/// ## 为什么是 32
+///
+/// 固件侧**没有写死的页数上限**：`register_app(meta, items, count)` 内部是
+/// `alloc (count+2)*4` 动态分配 pages 数组（见
+/// `archive/docs/Chaos_register_app完整逆向与崩溃根因_20260821.md:48-52`），
+/// 页号字段本身是 u16（descriptor +0x14，`rd16` 读），上限 65535。
+///
+/// 所以槽位数纯粹是"我们要预留多少"的取舍：
+/// - 32 个槽按当前规划够用（约 10 个原生插件 + 22 余量）
+/// - 代价是 `.bss` 每槽约 176 B（DESC 116 + PageState + TITLE_TXT 48），
+///   32 槽合计约 +4.2 KB，相对可省的 1.4 MB 可忽略
+///
+/// **VM 插件不占这里的槽位** —— 它们复用下面 `PLUGIN_VM_SLOTS` 那一小段。
+pub const PLUGIN_PAGE_SLOTS: usize = 32;
+/// VM 插件槽位（原生插件之外单独一段）。
+///
+/// VM 插件是 `.chx` 字节码，不需要独立 `.ko` 模块，所以单独给一小段槽位，
+/// 不占用 32 个原生插件页。它们的页面同样走 `plugin_page` 适配器。
+pub const PLUGIN_VM_SLOTS: usize = 8;
+pub const TOTAL_PAGES: usize = PAGE_COUNT + PLUGIN_PAGE_SLOTS;
 pub const MAX_PID: usize = PAGE_COUNT - 1;          // 页号上界, 所有 pid 校验统一引用它
-pub static mut DESC: [u32; PAGE_COUNT * 29] = [0; PAGE_COUNT * 29]; // 116B/页
+/// 插件分页列表页的页号。
+///
+/// 必须与 `page::registry::Pid::PluginList` 一致 —— 下面有编译期断言绑死。
+/// 单独开一个常量是因为 `plugin_menu` 在 `page` 模块之外，直接用 `Pid::` 会
+/// 把页面模块的可见性拉进菜单模块。
+pub const PLUGIN_LIST_PID: u32 = 62;
+
+const _: () = assert!(
+    PLUGIN_LIST_PID as usize == PAGE_COUNT - 1,
+    "PLUGIN_LIST_PID 必须是最后一个内置页号（registry 里 PluginList 的取值）"
+);
+pub static mut DESC: [u32; TOTAL_PAGES * 29] = [0; TOTAL_PAGES * 29]; // 116B/页
+
+// 槽位规划的自检：页号是 u16，TOTAL_PAGES 不能越过它。
+const _: () = assert!(
+    TOTAL_PAGES <= u16::MAX as usize,
+    "页号是 u16，TOTAL_PAGES 不能超过 65535"
+);
+// 原生插件与 VM 插件各自有槽位，两者不能互相挤占。
+const _: () = assert!(
+    PLUGIN_PAGE_SLOTS > 0 && PLUGIN_VM_SLOTS > 0,
+    "两类插件都要有槽位"
+);
 
 pub static mut NOTIF: [u32; 22] = [0; 22];
 
@@ -366,6 +428,8 @@ pub static mut SHAKE_SUB: u32 = 0;                       // eventbus 订阅节�
 /// 关掉所有会摸固件全局对象的后台 hook。用途只有一个: 在模拟器里把 Chaos
 /// 页面真的打开、截图验观感(字体、候选字、布局)。真机不打开这个开关。
 pub static mut SIM_LITE: u32 = 0;
+/// 自启动注册：0=还没试过，1=已处理（成功或放弃）。见 ipc::autoreg_tick。
+pub static mut AUTOREG_DONE: u32 = 0;
 
 pub static mut SHAKE_TIMER: u32 = 0;
 pub static mut TIMER_CREATE_N: u32 = 0;   // 诊断: 我们一共创建了几个 lv_timer(应恒为 1)                     // lv_timer 句柄(200ms, UI线程)
@@ -454,6 +518,6 @@ impl PageState {
     };
 }
 
-pub static mut PAGES: [PageState; PAGE_COUNT] = [PageState::EMPTY; PAGE_COUNT];
+pub static mut PAGES: [PageState; TOTAL_PAGES] = [PageState::EMPTY; TOTAL_PAGES];
 // 每页标题文本缓冲: 标题 = 进入该页时点的行控件名, 目录页/查看页是动态的
-pub static mut TITLE_TXT: [[u8; 48]; PAGE_COUNT] = [[0; 48]; PAGE_COUNT];
+pub static mut TITLE_TXT: [[u8; 48]; TOTAL_PAGES] = [[0; 48]; TOTAL_PAGES];

@@ -35,7 +35,17 @@ esac
 cd "$src"
 CHAOS_FIRMWARE=${CHAOS_FIRMWARE:-10p-3.101.043}
 export CHAOS_FIRMWARE
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$src/target}/$CHAOS_FIRMWARE"
+# CARGO_TARGET_DIR 必须是 Windows 路径: 在 MSYS 下 cargo 是原生 Windows 程序,
+# 它不认识 /c/... 这种写法, 会把它当成"当前盘符下的 c 目录", 于是产物全部落到
+# C:/c/Users/... 这种镜像路径里。而脚本后面按 $src/target/... 去找 .a 就永远
+# 找不到 —— 表现是 cargo 报告 Finished、.ko 却一直是几个月前的旧文件。
+# 用 cygpath -m 转成 C:/Users/... 形式(正斜杠, cargo 与 clang 都认)。
+target_root="${CARGO_TARGET_DIR:-$src/target}"
+case $target_root in
+  [A-Za-z]:[\\/]*) ;;
+  *) command -v cygpath >/dev/null 2>&1 && target_root=$(cygpath -m "$target_root") ;;
+esac
+export CARGO_TARGET_DIR="$target_root/$CHAOS_FIRMWARE"
 obj_dir="$CARGO_TARGET_DIR/thumbv8m.main-none-eabi/release"
 python3 "$here/firmware_symbols.py" --repo "$root" prepare --target "$CHAOS_FIRMWARE" --out "$obj_dir/firmware"
 export CHAOS_SYMBOL_DIR="$obj_dir/firmware"
@@ -82,6 +92,7 @@ esac
 corona_obj="$obj_dir/chaos_corona_blur.o"
 "$cc" $cflags_target \
        -ffreestanding -fno-builtin -fno-stack-protector \
+       -DCHAOS_CORONA_PLUGIN_MEMORY \
        -fno-unwind-tables -fno-asynchronous-unwind-tables \
        -ffunction-sections -fdata-sections -O2 \
        -I"$src" -I"$src/corona_vendor/include" -include "$CHAOS_SYMBOL_DIR/firmware.h" \

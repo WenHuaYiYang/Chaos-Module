@@ -18,13 +18,13 @@ def compile_cached(command, output, dependencies, force=False):
     stamp=output.with_suffix('.cache.json')
     if not force and output.is_file() and stamp.is_file():
         try:
-            saved=json.loads(stamp.read_text())
+            saved=json.loads(stamp.read_text(encoding='utf-8'))
             if saved.get('key')==key and saved.get('object')==hashlib.sha256(output.read_bytes()).hexdigest(): return False
         except (OSError,ValueError): pass
     subprocess.run(command,check=True)
     value={'key':key,'object':hashlib.sha256(output.read_bytes()).hexdigest()}
     temporary=stamp.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value,sort_keys=True)+'\n')
+    temporary.write_text(json.dumps(value,sort_keys=True)+'\n', encoding='utf-8')
     temporary.replace(stamp)
     return True
 SOURCES = [
@@ -53,7 +53,7 @@ def main():
     flags = ["--target=thumbv8m.main-none-eabi", "-mcpu=cortex-m33", "-mthumb",
              "-mfloat-abi=soft", "-ffreestanding", "-fno-builtin", "-fno-common",
              "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-             "-ffunction-sections", "-fdata-sections", "-Os", "-Wall", "-Wextra"]
+             "-ffunction-sections", "-fdata-sections", "-Os", "-Wall", "-Wextra", "-DCHAOS_PAN_PLUGIN"]
     for include in ("include", "web", "ports/libc", "ports/lwip", "third_party/lwip/src/include"):
         flags.extend(["-I", str(source / include)])
     flags.extend(["-include", str(source / "include/tinypan_port.h"),
@@ -83,7 +83,7 @@ def main():
                                  os.environ.get('CHAOS_NO_C_CACHE')=='1')
         objects.append(obj)
     # lld response syntax preserves spaces. Never glob stale objects into the link.
-    (output / "objects.rsp").write_text("\n".join(json.dumps(str(obj)) for obj in objects) + "\n")
+    (output / "objects.rsp").write_text("\n".join(json.dumps(str(obj)) for obj in objects) + "\n", encoding='utf-8')
     print(f"network C OK: {len(objects)} objects ({compiled} compiled, {len(objects)-compiled} verified cache hits)", flush=True)
 
 if __name__ == "__main__":

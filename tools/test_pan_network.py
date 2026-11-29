@@ -53,7 +53,7 @@ def build(out):
         linker=next(sysroot.glob('lib/rustlib/*/bin/rust-lld'),None)
     if not linker:raise RuntimeError('ld.lld or rust-lld is required')
     flags=['--target=thumbv8m.main-none-eabi','-mcpu=cortex-m33','-mthumb','-mfloat-abi=soft',
-        '-ffreestanding','-fno-builtin','-fno-stack-protector','-Os','-Wall','-Wextra','-Werror',
+        '-ffreestanding','-fno-builtin','-fno-stack-protector','-Os','-Wall','-Wextra','-Werror','-DCHAOS_PAN_PLUGIN',
         '-I'+str(NW/'include'),'-I'+str(NW/'ports/libc'),'-I'+str(NW/'ports/lwip'),
         '-I'+str(NW/'third_party/lwip/src/include'),'-include',str(NW/'include/tinypan_port.h')]
     inputs=[NW/'src'/f'{n}.c' for n in ('pan_ip','pan_ethernet','pan_libc','nap_sdp','network_sdp')]

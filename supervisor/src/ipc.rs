@@ -49,6 +49,7 @@ pub(crate) unsafe extern "C" fn chaos_read(_: *mut u8, buf: *mut u8, len: u32) -
     put(words, 1, SLOT_N as u32);
     put(words, 2, fops_rd(FOPS_WCNT));
     put(words, 3, STAT_VERSION);
+
     // 槽位区从 idx 10 起, 每槽 4 词: 首词是槽值, 其余 3 词恒 0
     let mut slot = 0;
     while slot < SLOT_N {
@@ -137,6 +138,22 @@ while pg < PAGE_COUNT {
     write_volatile(b.add(22), cb_pause);             // +0x58 on_pause
     write_volatile(b.add(23), cb_destroy);           // +0x5C on_destroy(页面注销时, 对象树还在)
     write_volatile(b.add(24), cb_ui_destroy);        // +0x60 on_ui_destroy(递归删对象树之前)
+    pg += 1;
+}
+// 插件页槽位: 固件只在注册这一刻接收描述符, 之后补注册会和 notify 链抢状态。
+// 所以启动时把空槽一起交上去, 装载插件只是填内容, 不需要再碰注册表。
+// 页名指向固定的槽位名, 装载后由适配器 fill_title 换成插件自己的名字。
+while pg < TOTAL_PAGES {
+    let slot = pg - PAGE_COUNT;
+    let b = desc.add(pg * 29);
+    write_volatile(b.add(4), crate::plugin_page::slot_name(slot).as_ptr() as u32);
+    write_volatile(b.add(5), app_id << 16 | pg as u32);
+    write_volatile(b.add(13), cb_signal);
+    write_volatile(b.add(19), cb_create);
+    write_volatile(b.add(20), cb_resume);
+    write_volatile(b.add(22), cb_pause);
+    write_volatile(b.add(23), cb_destroy);
+    write_volatile(b.add(24), cb_ui_destroy);
     pg += 1;
 }
 
@@ -236,10 +253,10 @@ pub(crate) unsafe fn cmd_install(phase: u32) {
     let meta = core::ptr::addr_of_mut!(APP_META) as *const u32;
     let desc_addr = core::ptr::addr_of_mut!(DESC) as u32;
     // Every descriptor is 29 u32 words (0x74 bytes). Keep page count in one place.
-    let mut items = [0u32; PAGE_COUNT];
+    let mut items = [0u32; TOTAL_PAGES];
     for (i, item) in items.iter_mut().enumerate() { *item = desc_addr + i as u32 * 116; }
     trace_step(12); // register_app 前
-    let install_result = install(meta, items.as_ptr(), PAGE_COUNT as u32);
+    let install_result = install(meta, items.as_ptr(), TOTAL_PAGES as u32);
     trace_step(13); // register_app 后
     fops_wr(FOPS_DBG1, install_result as u32);
     // 注册成功置标志（防 notify 触发的重入）
@@ -299,6 +316,90 @@ pub(crate) unsafe fn notify_firmware_full() {
 
 // 启动命令只入队，注册操作由 UI 线程逐拍执行。
 pub const CMD_BOOT_DQ: u32 = 0x5348_4333;
+
+/// 插件管理命令。arg0 = 动作, arg1 = 参数。
+pub const CMD_PLUGIN: u32 = 0x5348_4334;
+
+/// 装载: arg1 = 槽位, 名字从 /data/chaos/plugins/<槽位>/plugin.cfg 读。
+const PLUGIN_LOAD: u32 = 1;
+/// 卸载: arg1 = 槽位。
+const PLUGIN_UNLOAD: u32 = 2;
+/// 查询: 返回已装载数量。
+const PLUGIN_COUNT: u32 = 3;
+
+unsafe fn run_plugin_cmd(action: u32, arg: u32) -> i32 {
+    match action {
+        // 装载不能在 write 回调里做：这条回调是固件的同步 IO 路径，在里面
+        // 再开文件（plugin.cfg）会卡死整机（实测 dd 写 /dev/chaos 后无响应）。
+        // 这里只登记请求，真正的读文件放到 UI tick 里。
+        PLUGIN_LOAD => {
+            crate::plugin_loader::request(arg as usize);
+            16
+        }
+        PLUGIN_UNLOAD => {
+            // 卸载必须同时打"抑制"标记：装载表清了但目录还在，自动扫描
+            // 会在 ≤2 秒内把同一个插件装回来 —— 手机收到成功、插件却还在。
+            //
+            // ## 原生插件（.ko）：只能"标记禁用 + 重启生效"
+            //
+            // 手环上 `rmmod` 会让 app 注册链表的条目悬空，切表盘时崩
+            // （安装器注释里记过这条）。所以原生插件不能真正卸载：
+            // 这里只下发 DISABLE 让它停掉回调，模块仍留在内核里，
+            // 下次开机脚本发现目录不在了就不会再 insmod。
+            //
+            // 手机端必须把这件事说清楚，不能显示"卸载成功"就完事。
+            let slot = arg as usize;
+            crate::plugin_native::disable_by_user(slot);
+            if crate::plugin_host::unload(slot) {
+                crate::plugin_loader::suppress(slot);
+                16
+            } else { -2 }
+        }
+        // 返回值是 write() 的字节数, 不能借它传业务数据: 返回 0 会被 VFS 当成
+        // "一个字节都没写", dd 于是无限重试 —— 实测就是这里把整机拖死的。
+        // 成功一律 16, 失败一律负数。
+        //
+        // 业务数据走状态块的三个诊断字（`dd if=/dev/chaos bs=192 count=1` 读回）：
+        //   DBG0 = 已装载插件数
+        //   DBG1 = 其中有 ui.page 的
+        //   DBG2 = arena 剩余字节（0 = 还没申请到）
+        // 早先这个分支直接 `16`，手机端因此无法知道装成功没成功 ——
+        // 与"装载错误被丢弃"叠在一起，就是完全没有任何反馈。
+        //
+        // 为什么不加新字段：状态块长度被安装器 Lua 端按 192 精确校验
+        // （`installer/chaos_installer.lua:593`），扩长度会让安装器直接判失败。
+        // DBG 三格是纯诊断，按需改语义不影响协议。
+        PLUGIN_COUNT => {
+            let slot = arg as usize;
+            // DBG0/1/2 = VM 插件数 / 有页面的数 / arena 剩余。
+            fops_wr(FOPS_DBG0, crate::plugin_host::count() as u32);
+            fops_wr(FOPS_DBG1, crate::plugin_host::page_count() as u32);
+            fops_wr(FOPS_DBG2, crate::plugin_host::arena_free_bytes() as u32);
+            // 槽位区第 0 槽 = 原生插件就绪数，第 1 槽 = 需要重启才生效的改动数。
+            //
+            // "需要重启"是原生插件的固有约束（rmmod 会让 app 注册链表悬空），
+            // 手机端必须能读到这个数并提示用户，否则"卸载成功"是骗人的。
+            fops_wr(FOPS_SLOTS, crate::plugin_native::ready_count() as u32);
+            fops_wr(FOPS_SLOTS + 1, crate::plugin_native::pending_reboot_count() as u32);
+            // 第 2 槽 = 指定槽的装载失败原因（arg 当槽位用）。
+            if slot < crate::plugin_host::PLUGIN_MAX {
+                fops_wr(FOPS_SLOTS + 2, crate::plugin_loader::last_error(slot) as u32);
+                // 第 3 槽 = 原生插件最近一次探测到的状态（plugin_abi::state）。
+                // 第 4 槽 = 它自报的 register_driver 返回值（0 = 设备节点建成功）。
+                //
+                // 这两格专门用来回答"插件装了、目录也在，为什么设置页说没装"：
+                //   状态=OFFLINE(0) 且 reg_rc=0  -> 节点没建出来，插件 ctor 没跑
+                //   状态=OFFLINE(0) 且 reg_rc!=0 -> register_driver 失败，看错误码
+                //   状态=FAULT(2)               -> 插件自己报了故障
+                //   状态=READY(1)               -> 握手过了，问题在登记/UI 能力位
+                fops_wr(FOPS_SLOTS + 3, crate::plugin_native::last_state(slot));
+                fops_wr(FOPS_SLOTS + 4, crate::plugin_native::last_reg_rc(slot));
+            }
+            16
+        }
+        _ => -1,
+    }
+}
 const SHELLPP_SETTINGS_DQ: u32 = 0x5351_001B;
 const SHELLPP_SETTINGS_BUILD: u32 = 0x0435_0901;
 static DQ_SEQ: [u32; 3] = [0x18, 0x13, 0x22];
@@ -390,6 +491,33 @@ unsafe extern "C" fn dq_timer_cb(_t: u32) {
     }
 }
 
+/// 自启动注册：模块自己拉起注册链，不依赖外部 `dd` 写 /dev/chaos。
+///
+/// 为什么需要这条：安装器用 `dd if=boot.bin of=/dev/chaos bs=16 count=1` 触发
+/// 注册链，但这条路径实测会让 NSH 卡死在写字符设备上（dd 等 16 字节返回，
+/// 而 VFS 对字符设备 write 的语义与之不一致）。模块自己在 UI 定时器里调
+/// `dq_start()` 可以完全绕开 NSH —— 那条状态机本来就是为"分拍注册"写的。
+///
+/// 触发条件：`/data/chaos/autoreg.cfg` 存在且首字节非 0。默认不写这个文件，
+/// 保证安装器那条老路仍然原样可用；调试/模拟器上放一个文件就能全自动。
+pub(crate) unsafe fn autoreg_tick() {
+    if st_rd!(AUTOREG_DONE) != 0 { return; }
+    if st_rd!(APP_REGISTERED) != 0 { st_wr!(AUTOREG_DONE, 1); return; }
+    // 等桌面对象树就绪：太早调 register_app 会拿到空 launcher。
+    if crate::fw_api::top_page_ids().0 == 0 { return; }
+    const CFG: &[u8] = b"/data/chaos/autoreg.cfg\0";
+    let fd = crate::fw_api::open(CFG.as_ptr(), crate::fw_api::oflag::RDONLY, 0);
+    if fd < 0 { st_wr!(AUTOREG_DONE, 1); return; }
+    let mut v = 0u8;
+    let ok = crate::fw_api::read(fd, &mut v, 1) == 1 && v != 0;
+    crate::fw_api::close(fd);
+    if !ok { st_wr!(AUTOREG_DONE, 1); return; }
+    if dq_start() < 0 {
+        // 失败就放弃，不要每拍重试（DQ_TRIES 已经有一层上限，这里再加一道）。
+        st_wr!(AUTOREG_DONE, 1);
+    }
+}
+
 unsafe fn dq_start() -> i32 {
     if st_rd!(DQ_FIRED) != 0 { return 0; }
     if st_rd!(APP_REGISTERED) != 0 { return -16; }
@@ -469,6 +597,10 @@ pub(crate) unsafe extern "C" fn chaos_write(_: *mut u8, buf: *const u8, len: u32
             let rc = dq_start();
             if rc < 0 { rc } else { 16 }
         }
+        // 插件管理: arg0 是动作, arg1 是槽位或参数。
+        // 装载/卸载只改装载表和 arena, 不碰固件注册表 —— 描述符在开机时
+        // 已经连同空槽一起交上去了, 所以这里不会和 notify 链抢状态。
+        CMD_PLUGIN => run_plugin_cmd(arg0, arg1),
         _ => 16,
     };
     // 清理: 释放 write 重入锁

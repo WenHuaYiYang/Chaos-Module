@@ -39,6 +39,12 @@ mod page {
     }
     static mut ROWS: [u32; 12] = [0; 12];
     pub unsafe fn page_rows_ptr(pid: usize) -> *mut u32 { assert_eq!(pid,43); core::ptr::addr_of_mut!(ROWS).cast() }
+    /// 该页号是否可寻址。
+    ///
+    /// 插件体系引入 `ui::page_known` 之后，`page/kit/menu.rs` 等被 include 的
+    /// 源码会调用它；这个 harness 是纯 mock（只模拟页 43），所以给一个
+    /// "等于 43 才算已知"的桩 —— 与本 harness 的其它桩（`assert_eq!(pid,43)`）同口径。
+    pub fn page_known(pid: usize) -> bool { pid == 43 }
     pub fn row_ev_fn(index: usize) -> u32 { 2000 + index as u32 }
     pub unsafe fn put_str(out: *mut u8, text: &[u8]) { core::ptr::copy_nonoverlapping(text.as_ptr(),out,text.len()); }
     pub unsafe fn build_row(ctx: &PageCtx, previous: u32, index: usize, spec: &RowSpec<'_>) -> u32 {

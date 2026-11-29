@@ -23,6 +23,10 @@
 #define LWIP_DEBUG 0
 #define MEM_ALIGNMENT 4
 #define MEM_SIZE (24*1024)
+#ifdef CHAOS_PAN_PLUGIN
+#include "pan_buffers.h"
+#define LWIP_RAM_HEAP_POINTER (chaos_pan_buffers()->lwip_heap)
+#endif
 #define MEMP_NUM_PBUF 24
 #define PBUF_POOL_SIZE 20
 #define PBUF_POOL_BUFSIZE 640
